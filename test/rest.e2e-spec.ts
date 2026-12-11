@@ -2,9 +2,11 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
+import { vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
 import { ATTRIBUTION_HEADER, DATA_ATTRIBUTION } from '../src/common/attribution.js';
+import { IndexRepository } from '../src/index-store/index.repository.js';
 import {
   MockRocketLaunchServer,
   VALID_TEST_API_KEY,
@@ -34,6 +36,7 @@ describe('REST v1 API (e2e)', () => {
 
   beforeEach(() => {
     mockUpstream.resetRequests();
+    mockUpstream.resetOverrides();
   });
 
   afterAll(async () => {
@@ -70,8 +73,21 @@ describe('REST v1 API (e2e)', () => {
     expect(docsRes.body.paths['/v1/vehicles/{idOrSlug}']).toBeDefined();
   });
 
-  it('enforces API key passthrough and normalizes upstream 401 and 404-HTML auth failures', async () => {
-    await request(app.getHttpServer()).get('/v1/launches').expect(401);
+  it('enforces API key passthrough, attribution on error/404s, and normalizes auth failures', async () => {
+    const unauthRes = await request(app.getHttpServer())
+      .get('/v1/launches')
+      .expect(401);
+    expect(unauthRes.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+      DATA_ATTRIBUTION,
+    );
+
+    const unknownRouteRes = await request(app.getHttpServer())
+      .get('/v1/does-not-exist-route')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .expect(404);
+    expect(unknownRouteRes.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+      DATA_ATTRIBUTION,
+    );
 
     await request(app.getHttpServer())
       .get('/v1/launches')
@@ -316,6 +332,10 @@ describe('REST v1 API (e2e)', () => {
         .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
         .expect(429);
       expect(blocked.headers['retry-after']).toBeDefined();
+      expect(blocked.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+        DATA_ATTRIBUTION,
+      );
+      expect(blocked.body.code).toBe('RATE_LIMITED');
 
       // Another caller key is isolated and unaffected
       await request(throttledApp.getHttpServer())
@@ -327,6 +347,255 @@ describe('REST v1 API (e2e)', () => {
       await request(throttledApp.getHttpServer()).get('/health').expect(200);
     } finally {
       await throttledApp?.close();
+    }
+  });
+
+  it('blocks rotating fake API keys via IP bucket and honors TRUST_PROXY=1', async () => {
+    const prevLimit = process.env.THROTTLE_LIMIT;
+    const prevIpLimit = process.env.THROTTLE_IP_LIMIT;
+    const prevTtl = process.env.THROTTLE_TTL_MS;
+    const prevTrustProxy = process.env.TRUST_PROXY;
+    let throttledApp: INestApplication<App> | undefined;
+
+    try {
+      process.env.THROTTLE_LIMIT = '10';
+      process.env.THROTTLE_IP_LIMIT = '2';
+      process.env.THROTTLE_TTL_MS = '60000';
+      process.env.TRUST_PROXY = '1';
+
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule],
+      }).compile();
+      throttledApp = moduleRef.createNestApplication();
+      configureApp(throttledApp);
+      await throttledApp.init();
+    } finally {
+      if (prevLimit === undefined) {
+        delete process.env.THROTTLE_LIMIT;
+      } else {
+        process.env.THROTTLE_LIMIT = prevLimit;
+      }
+      if (prevIpLimit === undefined) {
+        delete process.env.THROTTLE_IP_LIMIT;
+      } else {
+        process.env.THROTTLE_IP_LIMIT = prevIpLimit;
+      }
+      if (prevTtl === undefined) {
+        delete process.env.THROTTLE_TTL_MS;
+      } else {
+        process.env.THROTTLE_TTL_MS = prevTtl;
+      }
+      if (prevTrustProxy === undefined) {
+        delete process.env.TRUST_PROXY;
+      } else {
+        process.env.TRUST_PROXY = prevTrustProxy;
+      }
+    }
+
+    try {
+      await request(throttledApp.getHttpServer())
+        .get('/v1/companies?limit=1')
+        .set('X-Forwarded-For', '203.0.113.10')
+        .set('Authorization', 'Bearer fake-key-1')
+        .expect(401);
+
+      await request(throttledApp.getHttpServer())
+        .get('/v1/companies?limit=1')
+        .set('X-Forwarded-For', '203.0.113.10')
+        .set('Authorization', 'Bearer fake-key-2')
+        .expect(401);
+
+      mockUpstream.resetRequests();
+      const blocked = await request(throttledApp.getHttpServer())
+        .get('/v1/companies?limit=1')
+        .set('X-Forwarded-For', '203.0.113.10')
+        .set('Authorization', 'Bearer fake-key-3')
+        .expect(429);
+      expect(blocked.body.code).toBe('RATE_LIMITED');
+      expect(blocked.headers['retry-after']).toBeDefined();
+      expect(blocked.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+        DATA_ATTRIBUTION,
+      );
+      expect(mockUpstream.requests).toHaveLength(0);
+
+      // Distinct proxied client IP is unaffected
+      await request(throttledApp.getHttpServer())
+        .get('/v1/companies?limit=1')
+        .set('X-Forwarded-For', '203.0.113.11')
+        .set('Authorization', 'Bearer fake-key-4')
+        .expect(401);
+    } finally {
+      await throttledApp?.close();
+    }
+  });
+
+  it('returns 503 INDEX_WARMING_UP when launch backfill hits page cap and 200 on subsequent retry', async () => {
+    const prevCap = process.env.LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST;
+    let cappedApp: INestApplication<App> | undefined;
+
+    try {
+      process.env.LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST = '2';
+
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule],
+      }).compile();
+      cappedApp = moduleRef.createNestApplication();
+      configureApp(cappedApp);
+      await cappedApp.init();
+    } finally {
+      if (prevCap === undefined) {
+        delete process.env.LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST;
+      } else {
+        process.env.LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST = prevCap;
+      }
+    }
+
+    mockUpstream.setEndpointOverride('launches', (query, _req, res) => {
+      if (!query.after_date) {
+        return false;
+      }
+      const page = Number(query.page ?? 1);
+      const launch =
+        page === 3
+          ? {
+              id: 6137,
+              cospar_id: '1958-001',
+              sort_date: '-375999124',
+              name: 'Explorer I',
+              slug: 'explorer-i',
+              provider: { id: 165, name: 'U.S. Army', slug: 'us-army' },
+              vehicle: {
+                id: 186,
+                name: 'Jupiter-C',
+                company_id: 165,
+                slug: 'jupiter-c',
+              },
+              pad: {
+                id: 159,
+                name: 'LC-26A',
+                location: {
+                  id: 62,
+                  name: 'Cape Canaveral SFS',
+                  state: 'FL',
+                  statename: 'Florida',
+                  country: 'United States',
+                  slug: 'cape-canaveral-sfs',
+                },
+              },
+              tags: [],
+              media: [],
+              result: 1,
+              suborbital: false,
+            }
+          : {
+              id: 7000 + page,
+              cospar_id: null,
+              sort_date: '1700000000',
+              name: `Filler ${page}`,
+              slug: `filler-${page}`,
+              provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+              vehicle: {
+                id: 1,
+                name: 'Falcon 9',
+                company_id: 1,
+                slug: 'falcon-9',
+              },
+              pad: {
+                id: 1,
+                name: 'SLC-4E',
+                location: {
+                  id: 60,
+                  name: 'Vandenberg SFB',
+                  state: 'CA',
+                  statename: 'California',
+                  country: 'United States',
+                  slug: 'vandenberg-sfb',
+                },
+              },
+              tags: [],
+              media: [],
+              result: -1,
+              suborbital: false,
+            };
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          valid_auth: true,
+          count: 1,
+          limit: 25,
+          total: 3,
+          last_page: 3,
+          result: [launch],
+        }),
+      );
+      return true;
+    });
+
+    try {
+      const warmingRes = await request(cappedApp.getHttpServer())
+        .get('/v1/launches/6137')
+        .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+        .expect(503);
+      expect(warmingRes.body.code).toBe('INDEX_WARMING_UP');
+      expect(warmingRes.headers['retry-after']).toBeDefined();
+
+      const resolvedRes = await request(cappedApp.getHttpServer())
+        .get('/v1/launches/6137')
+        .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+        .expect(200);
+      expect(resolvedRes.body.data.id).toBe(6137);
+      expect(resolvedRes.body.data.slug).toBe('explorer-i');
+    } finally {
+      await cappedApp?.close();
+    }
+  });
+
+  it('preserves Terminus 503 payload on unhealthy /health without leaking raw SQLite errors and disables /docs-json in production', async () => {
+    const repo = app.get(IndexRepository);
+    const pingSpy = vi
+      .spyOn(repo, 'ping')
+      .mockRejectedValueOnce(
+        new Error('SQLITE_CANTOPEN: /private/var/db/secret.sqlite'),
+      );
+
+    try {
+      const unhealthy = await request(app.getHttpServer())
+        .get('/health')
+        .expect(503);
+      expect(unhealthy.body.status).toBe('error');
+      expect(unhealthy.body.details?.database).toEqual({
+        status: 'down',
+        message: 'Index database unavailable',
+      });
+      expect(JSON.stringify(unhealthy.body)).not.toContain('SQLITE_CANTOPEN');
+      expect(JSON.stringify(unhealthy.body)).not.toContain('secret.sqlite');
+    } finally {
+      pingSpy.mockRestore();
+    }
+
+    const prevNodeEnv = process.env.NODE_ENV;
+    let prodApp: INestApplication<App> | undefined;
+    try {
+      process.env.NODE_ENV = 'production';
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule],
+      }).compile();
+      prodApp = moduleRef.createNestApplication();
+      configureApp(prodApp);
+      await prodApp.init();
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prevNodeEnv;
+      }
+    }
+
+    try {
+      await request(prodApp.getHttpServer()).get('/docs-json').expect(404);
+    } finally {
+      await prodApp?.close();
     }
   });
 });

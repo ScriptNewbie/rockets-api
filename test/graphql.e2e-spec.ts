@@ -34,6 +34,7 @@ describe('GraphQL API (e2e)', () => {
 
   beforeEach(() => {
     mockUpstream.resetRequests();
+    mockUpstream.resetOverrides();
   });
 
   afterAll(async () => {
@@ -375,6 +376,9 @@ describe('GraphQL API (e2e)', () => {
       'GRAPHQL_VALIDATION_FAILED',
     );
     expect(tooDeep.body.errors[0].message).toMatch(/depth/i);
+    expect(tooDeep.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+      DATA_ATTRIBUTION,
+    );
 
     const aliasFields = Array.from(
       { length: 16 },
@@ -425,15 +429,75 @@ describe('GraphQL API (e2e)', () => {
       'GRAPHQL_VALIDATION_FAILED',
     );
     expect(tooComplex.body.errors[0].message).toMatch(/complexity/i);
+
+    const omittedLimitAmplification = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: `
+          query {
+            a: launches { items { provider { launches { items { id } } } } }
+            b: launches { items { provider { launches { items { id } } } } }
+          }
+        `,
+      })
+      .expect(400);
+    expect(omittedLimitAmplification.body.errors[0].extensions.code).toBe(
+      'GRAPHQL_VALIDATION_FAILED',
+    );
+    expect(omittedLimitAmplification.body.errors[0].message).toMatch(
+      /complexity/i,
+    );
+
+    const parameterizedQuery = `
+      query ($filter: LaunchesFilterInput) {
+        a: launches(filter: $filter) { items { provider { launches(filter: $filter) { items { id } } } } }
+        b: launches(filter: $filter) { items { provider { launches(filter: $filter) { items { id } } } } }
+      }
+    `;
+    const smallVarRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: parameterizedQuery,
+        variables: { filter: { limit: 2 } },
+      })
+      .expect(200);
+    expect(smallVarRes.body.errors).toBeUndefined();
+
+    const largeVarRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: parameterizedQuery,
+        variables: { filter: { limit: 25 } },
+      })
+      .expect(400);
+    expect(largeVarRes.body.errors[0].extensions.code).toBe(
+      'GRAPHQL_VALIDATION_FAILED',
+    );
+
+    const omittedVarRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: parameterizedQuery,
+      })
+      .expect(400);
+    expect(omittedVarRes.body.errors[0].extensions.code).toBe(
+      'GRAPHQL_VALIDATION_FAILED',
+    );
   });
 
-  it('counts each GraphQL HTTP request once toward rate limiting even with multiple ResolveField calls', async () => {
+  it('throttles GraphQL requests pre-validation (including introspection & ResolveField queries) with 429', async () => {
     const prevLimit = process.env.THROTTLE_LIMIT;
+    const prevIpLimit = process.env.THROTTLE_IP_LIMIT;
     const prevTtl = process.env.THROTTLE_TTL_MS;
     let throttledApp: INestApplication<App> | undefined;
 
     try {
       process.env.THROTTLE_LIMIT = '2';
+      process.env.THROTTLE_IP_LIMIT = '10';
       process.env.THROTTLE_TTL_MS = '60000';
 
       const moduleRef = await Test.createTestingModule({
@@ -447,6 +511,11 @@ describe('GraphQL API (e2e)', () => {
         delete process.env.THROTTLE_LIMIT;
       } else {
         process.env.THROTTLE_LIMIT = prevLimit;
+      }
+      if (prevIpLimit === undefined) {
+        delete process.env.THROTTLE_IP_LIMIT;
+      } else {
+        process.env.THROTTLE_IP_LIMIT = prevIpLimit;
       }
       if (prevTtl === undefined) {
         delete process.env.THROTTLE_TTL_MS;
@@ -481,13 +550,151 @@ describe('GraphQL API (e2e)', () => {
         .post('/graphql')
         .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
         .send({ query: heavyResolveQuery })
-        .expect(200);
+        .expect(429);
 
       expect(blocked.headers['retry-after']).toBeDefined();
+      expect(blocked.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+        DATA_ATTRIBUTION,
+      );
       expect(blocked.body.errors[0].extensions.code).toBe('RATE_LIMITED');
       expect(blocked.body.errors[0].extensions.httpStatus).toBe(429);
+
+      // Unauthenticated introspection and invalid GraphQL queries also count toward IP rate limits
+      await request(throttledApp.getHttpServer())
+        .post('/graphql')
+        .send({ query: '{ __schema { queryType { name } } }' })
+        .expect(200);
+
+      await request(throttledApp.getHttpServer())
+        .post('/graphql')
+        .send({ query: '{ nonExistentGraphQLField }' })
+        .expect(400);
+
+      const blockedIntrospection = await request(throttledApp.getHttpServer())
+        .post('/graphql')
+        .send({ query: '{ __schema { queryType { name } } }' })
+        .expect(429);
+      expect(blockedIntrospection.body.errors[0].extensions.code).toBe(
+        'RATE_LIMITED',
+      );
     } finally {
       await throttledApp?.close();
     }
   });
+
+  it(
+    'surfaces TIMEOUT and CIRCUIT_OPEN in GraphQL with isolated per-endpoint breakers and disables introspection in production',
+    async () => {
+      const prevTimeout = process.env.UPSTREAM_TIMEOUT_MS;
+      const prevNodeEnv = process.env.NODE_ENV;
+      let resilientApp: INestApplication<App> | undefined;
+
+      try {
+        process.env.UPSTREAM_TIMEOUT_MS = '150';
+        process.env.NODE_ENV = 'production';
+
+        const moduleRef = await Test.createTestingModule({
+          imports: [AppModule],
+        }).compile();
+        resilientApp = moduleRef.createNestApplication();
+        configureApp(resilientApp);
+        await resilientApp.init();
+      } finally {
+        if (prevTimeout === undefined) {
+          delete process.env.UPSTREAM_TIMEOUT_MS;
+        } else {
+          process.env.UPSTREAM_TIMEOUT_MS = prevTimeout;
+        }
+        if (prevNodeEnv === undefined) {
+          delete process.env.NODE_ENV;
+        } else {
+          process.env.NODE_ENV = prevNodeEnv;
+        }
+      }
+
+      try {
+        // Production defaults disable introspection
+        const introspectionBlocked = await request(resilientApp.getHttpServer())
+          .post('/graphql')
+          .send({ query: '{ __schema { queryType { name } } }' })
+          .expect(400);
+        expect(introspectionBlocked.body.errors[0].extensions.code).toBe(
+          'GRAPHQL_VALIDATION_FAILED',
+        );
+
+        // Slow /vehicles endpoint triggers ResilienceTimeoutError -> TIMEOUT (504)
+        mockUpstream.setEndpointOverride('vehicles', async (_query, _req, res) => {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ valid_auth: true, result: [] }));
+          }
+          return true;
+        });
+
+        const timeoutRes = await request(resilientApp.getHttpServer())
+          .post('/graphql')
+          .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+          .send({ query: '{ vehicles(filter: { limit: 1 }) { items { id } } }' })
+          .expect(200);
+        expect(timeoutRes.body.errors[0].message).toBe(
+          'The operation timed out',
+        );
+        expect(timeoutRes.body.errors[0].extensions).toMatchObject({
+          code: 'TIMEOUT',
+          httpStatus: 504,
+        });
+
+        // Repeated 503s on /launches open only the launches circuit breaker
+        mockUpstream.setEndpointOverride('launches', (_query, _req, res) => {
+          res.writeHead(503, { 'Content-Type': 'text/plain' });
+          res.end('Upstream Unavailable');
+          return true;
+        });
+
+        for (let i = 0; i < 5; i += 1) {
+          const failureRes = await request(resilientApp.getHttpServer())
+            .post('/graphql')
+            .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+            .send({
+              query: '{ launches(filter: { limit: 1 }) { items { id } } }',
+            })
+            .expect(200);
+          expect(failureRes.body.errors[0].extensions.code).toBe(
+            'UPSTREAM_ERROR',
+          );
+        }
+
+        const openRes = await request(resilientApp.getHttpServer())
+          .post('/graphql')
+          .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+          .send({
+            query: '{ launches(filter: { limit: 1 }) { items { id } } }',
+          })
+          .expect(200);
+        expect(openRes.body.errors[0].message).toBe(
+          'Service temporarily unavailable',
+        );
+        expect(openRes.body.errors[0].extensions.code).toBe('CIRCUIT_OPEN');
+        expect(openRes.body.errors[0].extensions.httpStatus).toBe(503);
+        expect(typeof openRes.body.errors[0].extensions.retryAfter).toBe(
+          'number',
+        );
+
+        // /companies breaker remains closed and serves healthy responses
+        const companiesRes = await request(resilientApp.getHttpServer())
+          .post('/graphql')
+          .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+          .send({
+            query: '{ companies(filter: { limit: 1 }) { items { id name } } }',
+          })
+          .expect(200);
+        expect(companiesRes.body.errors).toBeUndefined();
+        expect(companiesRes.body.data.companies.items).toHaveLength(1);
+      } finally {
+        await resilientApp?.close();
+      }
+    },
+    15_000,
+  );
 });

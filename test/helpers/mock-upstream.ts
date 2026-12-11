@@ -22,6 +22,12 @@ export interface RecordedUpstreamRequest {
   accept: string | undefined;
 }
 
+export type MockEndpointOverride = (
+  query: Record<string, string>,
+  req: IncomingMessage,
+  res: ServerResponse,
+) => boolean | Promise<boolean>;
+
 export const VALID_TEST_API_KEY = 'valid-test-key';
 
 const COMPANIES: UpstreamCompany[] = [
@@ -393,6 +399,7 @@ function paginate<T>(items: T[], query: Record<string, string>) {
 
 export class MockRocketLaunchServer {
   private server: Server | null = null;
+  private readonly endpointOverrides = new Map<string, MockEndpointOverride>();
   readonly requests: RecordedUpstreamRequest[] = [];
   url = '';
 
@@ -400,8 +407,18 @@ export class MockRocketLaunchServer {
     this.requests.length = 0;
   }
 
+  setEndpointOverride(endpoint: string, handler: MockEndpointOverride): void {
+    this.endpointOverrides.set(endpoint, handler);
+  }
+
+  resetOverrides(): void {
+    this.endpointOverrides.clear();
+  }
+
   async start(): Promise<void> {
-    this.server = createServer((req, res) => this.handleRequest(req, res));
+    this.server = createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
     await new Promise<void>((resolve) => {
       this.server!.listen(0, '127.0.0.1', () => {
         const address = this.server!.address() as AddressInfo;
@@ -421,7 +438,10 @@ export class MockRocketLaunchServer {
     this.server = null;
   }
 
-  private handleRequest(req: IncomingMessage, res: ServerResponse): void {
+  private async handleRequest(
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     const endpoint = parsedUrl.pathname.replace(/^\/json\//, '');
     const query: Record<string, string> = {};
@@ -454,6 +474,11 @@ export class MockRocketLaunchServer {
         res.writeHead(404, { 'Content-Type': 'text/html; charset=UTF-8' });
         res.end('<!DOCTYPE html><html><body>Not Found</body></html>');
       }
+      return;
+    }
+
+    const override = this.endpointOverrides.get(endpoint);
+    if (override && (await override(query, req, res))) {
       return;
     }
 

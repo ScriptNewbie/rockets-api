@@ -2,7 +2,7 @@
 
 Clean REST (`/v1`) and GraphQL (`/graphql`) abstraction layer over the [RocketLaunch.Live API](https://www.rocketlaunch.live/api), built with NestJS 12, TypeScript, Zod (`StandardSchemaValidationPipe`), OpenAPI (`@nestjs/swagger`), Apollo GraphQL, `@nestjs/resilience`, and Drizzle ORM (`@nestjs/drizzle` + `@libsql/client`).
 
-> **Attribution:** Data by RocketLaunch.Live. Every REST and GraphQL HTTP response sets the `X-Data-Attribution: Data by RocketLaunch.Live` header, and REST responses plus GraphQL paginated connections also include `"attribution": "Data by RocketLaunch.Live"` in the JSON payload.
+> **Attribution:** Data by RocketLaunch.Live. Every REST and GraphQL HTTP response (including `401`, `404`, `429`, and validation errors) sets the `X-Data-Attribution: Data by RocketLaunch.Live` header, and REST responses plus GraphQL paginated connections also include `"attribution": "Data by RocketLaunch.Live"` in the JSON payload.
 
 ---
 
@@ -49,7 +49,7 @@ Copy `.env.example` to `.env` if you want to customize ports, timeouts, or index
 cp .env.example .env
 ```
 
-Available settings (see [`.env.example`](file:///Users/marcin/Programowanie/rockets-api/.env.example)):
+Available settings (see [`.env.example`](./.env.example)):
 
 - `PORT` (default `3000`)
 - `UPSTREAM_BASE_URL` (default `https://fdo.rocketlaunch.live/json`)
@@ -60,13 +60,16 @@ Available settings (see [`.env.example`](file:///Users/marcin/Programowanie/rock
 - `LAUNCH_BACKFILL_TTL_MS` (default `86400000` / 24h)
 - `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST` (default `12`)
 - `THROTTLE_TTL_MS` (default `60000` / 1m)
-- `THROTTLE_LIMIT` (default `120` requests per TTL window per caller key or IP)
+- `THROTTLE_LIMIT` (default `120` requests per TTL window per hashed API key, or per IP when unauthenticated)
+- `THROTTLE_IP_LIMIT` (default `2 * THROTTLE_LIMIT` = `240` requests per TTL window per normalized client IP, guarding against rotating fake keys)
+- `TRUST_PROXY` (default `false`; set to `1` behind a single reverse proxy such as Coolify/Traefik — baked into [`Dockerfile`](./Dockerfile))
 - `GRAPHQL_MAX_DEPTH` (default `6`)
 - `GRAPHQL_MAX_ALIASES` (default `15`)
 - `GRAPHQL_MAX_COMPLEXITY` (default `150`)
 - `WRITE_GRAPHQL_SCHEMA` (default `false` so boot works on read-only filesystems; run `bun run build && bun run schema:generate` after schema changes)
-- `ENABLE_DOCS` (default `true`)
-- `ENABLE_GRAPHIQL` (default `true`)
+- `ENABLE_DOCS` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
+- `ENABLE_GRAPHIQL` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
+- `ENABLE_GRAPHQL_INTROSPECTION` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
 
 ### 3. Run the server
 
@@ -102,7 +105,16 @@ or
 X-API-Key: <your_rocketlaunch_live_api_key>
 ```
 
-GraphQL schema introspection (`__schema`, `__type`) and `GET /health` + `/docs` do not require an API key.
+GraphQL schema introspection (`__schema`, `__type`, when `ENABLE_GRAPHQL_INTROSPECTION=true`), `GET /health`, and `/docs` (when `ENABLE_DOCS=true`) do not require an API key. Local rate limiting returns `429` with error code `RATE_LIMITED` (distinct from upstream `UPSTREAM_RATE_LIMITED`).
+
+---
+
+## Operational Trade-offs & Upstream Semantics
+
+- **UTC day-granular launch scope boundaries:** RocketLaunch.Live only exposes `YYYY-MM-DD` date filters (`after_date`, `before_date`). Consequently, `scope=past` and date-bounded `scope=upcoming` clamp dates against `todayUtc`, which can include launches scheduled later or earlier on the current UTC calendar day without corrupting upstream pagination. Use each launch's `hasLaunched` flag or `timing.sortTimestamp` when exact-second filtering around UTC midnight is required.
+- **Entity slug index freshness TTL:** When `ENTITY_INDEX_TTL_MS` (default `6h`) is still fresh after a full index sync, newly created vehicles, locations, pads, or tags may return `404` on direct slug lookup until passively indexed by a list query or the TTL expires (avoiding unauthenticated/unknown-slug upstream scan amplification).
+- **Bounded historical launch backfill & warming responses:** Cold numeric launch ID lookups advance the historical backfill in bounded batches (`LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST` pages per request). If an uncached launch ID is not found before reaching the page budget while backfill or modified-launch refresh is still incomplete, the API returns HTTP `503` with code `INDEX_WARMING_UP` and a `Retry-After` header rather than a false `404` (you can also query directly by `slug` or `cosparId`).
+- **Per-endpoint resilience isolation:** Timeout, retry, and circuit-breaker policies are isolated per upstream endpoint (`launches`, `companies`, `vehicles`, `locations`, `pads`, `missions`, `tags`), so an outage on one endpoint does not trip breakers for others, while `429` responses bypass retries and breakers cleanly.
 
 ---
 
@@ -158,11 +170,11 @@ curl -H "Authorization: Bearer $RLL_KEY" \
 
 ## GraphQL API (`/graphql`)
 
-The code-first GraphQL schema (`src/schema.gql`) exposes unified types with per-request `DataLoader` batching, lazy hydration, and query validation rules enforcing maximum depth (`GRAPHQL_MAX_DEPTH`), aliases (`GRAPHQL_MAX_ALIASES`), and complexity (`GRAPHQL_MAX_COMPLEXITY`) while exempting schema introspection (`__schema`, `__type`, `__typename`):
+The code-first GraphQL schema (`src/schema.gql`) exposes unified types with per-request `DataLoader` batching, lazy hydration, and query guards enforcing maximum depth (`GRAPHQL_MAX_DEPTH`), aliases (`GRAPHQL_MAX_ALIASES`), and variable-/schema-aware complexity (`GRAPHQL_MAX_COMPLEXITY`) while exempting schema introspection (`__schema`, `__type`, `__typename`):
 
 - Selecting summary fields (`provider { id name slug }`, `vehicle { id name slug }`, `pad { id name location { id name slug } }`) inside `launches` executes **zero extra upstream calls**.
 - Selecting enriched fields (`provider { active country { code name } }`, `location { coordinates { latitude longitude } utcOffset pads { id name } }`, `mission { launch { ... } }`) automatically batches and deduplicates lookups per request.
-- Per-caller rate limiting (`@nestjs/throttler`) tracks hashed API keys (or normalized IPs before auth) and counts each GraphQL HTTP request once regardless of how many root or nested fields it resolves.
+- Dual rate limiting (`@nestjs/throttler`) enforces both a per-IP aggregate cap (`THROTTLE_IP_LIMIT`) and a per-caller hashed API key cap (`THROTTLE_LIMIT`) on `/graphql` prior to parsing, validation, and introspection, counting each HTTP request once regardless of how many root or nested fields it resolves.
 
 ### Example GraphQL queries
 
@@ -253,7 +265,7 @@ query EntityTraversal {
 
 ## Deploy on Coolify
 
-This repository includes a multi-stage [Dockerfile](file:///Users/marcin/Programowanie/rockets-api/Dockerfile) and [.dockerignore](file:///Users/marcin/Programowanie/rockets-api/.dockerignore) ready for Coolify deployment.
+This repository includes a multi-stage [Dockerfile](./Dockerfile) and [.dockerignore](./.dockerignore) ready for Coolify deployment.
 
 1. **Application / Build Settings**
    - **Build Pack:** `Dockerfile`
@@ -266,11 +278,13 @@ This repository includes a multi-stage [Dockerfile](file:///Users/marcin/Program
 3. **Healthcheck**
    - The `Dockerfile` includes a built-in `HEALTHCHECK` calling `GET /health` on `127.0.0.1:${PORT}` every 30s. If you configure Coolify's UI healthcheck, set **Path:** `/health` and **Port:** `3000`.
 4. **Environment Variables**
-   - Defaults baked into the image work out of the box:
+   - Defaults baked into the image work out of the box behind Coolify's reverse proxy:
      - `NODE_ENV=production`
      - `PORT=3000`
      - `DATABASE_URL=file:/app/data/index.sqlite`
-   - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`, `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`, `GRAPHQL_MAX_DEPTH`, `GRAPHQL_MAX_ALIASES`, `GRAPHQL_MAX_COMPLEXITY`.
+     - `TRUST_PROXY=1`
+   - Under `NODE_ENV=production`, `ENABLE_DOCS`, `ENABLE_GRAPHIQL`, and `ENABLE_GRAPHQL_INTROSPECTION` default to `false` unless explicitly set to `true`.
+   - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `ENABLE_GRAPHQL_INTROSPECTION` (`true`/`false`), `TRUST_PROXY`, `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`, `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`, `THROTTLE_IP_LIMIT`, `GRAPHQL_MAX_DEPTH`, `GRAPHQL_MAX_ALIASES`, `GRAPHQL_MAX_COMPLEXITY`.
    - `WRITE_GRAPHQL_SCHEMA` defaults to `false`, so container filesystems remain read-only at runtime.
    - **Do not configure an upstream API key env var**—consumers pass their own RocketLaunch.Live API key per request via `Authorization: Bearer` or `X-API-Key`.
 5. **Replicas / Scaling**
