@@ -296,7 +296,8 @@ This repository includes a multi-stage [Dockerfile](./Dockerfile) and [.dockerig
 ## Testing & Verification
 
 ```bash
-# Type-check & build
+# Type-check (including spec files, which neither the build nor Vitest type-check) & build
+bun run typecheck
 bun run build
 
 # Lint (oxlint --type-aware)

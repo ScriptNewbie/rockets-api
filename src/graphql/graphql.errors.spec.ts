@@ -71,7 +71,7 @@ describe('formatGraphQLError', () => {
   });
 
   it('maps ResilienceTimeoutError and CircuitOpenError with retryAfter and safe messages', () => {
-    const timeoutErr = new ResilienceTimeoutError('rocketLaunchLive:launches', 100);
+    const timeoutErr = new ResilienceTimeoutError(100, 'rocketLaunchLive:launches');
     const wrappedTimeout = new GraphQLError('The operation timed out', {
       originalError: timeoutErr,
       path: ['launches'],
