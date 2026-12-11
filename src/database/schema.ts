@@ -19,7 +19,8 @@ export type SlugSource = 'upstream' | 'generated';
 export type SyncScope =
   | IndexedEntityType
   | 'launch_upcoming'
-  | 'launch_backfill';
+  | 'launch_backfill'
+  | 'launch_backfill_refresh';
 
 export const entitySlugs = sqliteTable(
   'entity_slugs',

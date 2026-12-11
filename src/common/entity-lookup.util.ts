@@ -56,10 +56,19 @@ export async function getEntityByIdOrSlugOrThrow<T>(
   options: IdOrSlugLookupOptions<T>,
 ): Promise<T> {
   const parsed = parseIdOrSlug(options.idOrSlug);
-  const entity =
-    parsed.kind === 'id'
-      ? await options.findById(parsed.id, options.apiKey)
-      : await options.findBySlug(parsed.slug, options.apiKey);
+  let entity: T | null;
+
+  if (parsed.kind === 'id') {
+    entity = await options.findById(parsed.id, options.apiKey);
+    if (!entity) {
+      entity = await options.findBySlug(
+        options.idOrSlug.trim().toLowerCase(),
+        options.apiKey,
+      );
+    }
+  } else {
+    entity = await options.findBySlug(parsed.slug, options.apiKey);
+  }
 
   if (!entity) {
     throw new NotFoundException(
