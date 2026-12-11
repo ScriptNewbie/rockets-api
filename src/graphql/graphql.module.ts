@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { unwrapResolverError } from '@apollo/server/errors';
 import { ApolloDriver, type ApolloDriverConfig } from '@nestjs/apollo';
-import { HttpException, HttpStatus, Module } from '@nestjs/common';
+import { HttpException, HttpStatus, Logger, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GraphQLModule } from '@nestjs/graphql';
 import {
@@ -95,6 +95,8 @@ function unwrapError(error: unknown): unknown {
   }
   return error;
 }
+
+const graphqlErrorLogger = new Logger('GraphQLErrors');
 
 export function formatGraphQLError(
   formattedError: GraphQLFormattedError,
@@ -200,6 +202,19 @@ export function formatGraphQLError(
       ...formattedError,
       extensions: existingExtensions,
     };
+  }
+
+  // The client only sees a generic message, so keep the real cause in server logs (as REST does).
+  const pathLabel = formattedError.path?.join('.') ?? '<operation>';
+  if (unwrapped instanceof Error) {
+    graphqlErrorLogger.error(
+      `Unhandled GraphQL error at ${pathLabel}: ${unwrapped.message}`,
+      unwrapped.stack,
+    );
+  } else {
+    graphqlErrorLogger.error(
+      `Unhandled GraphQL error at ${pathLabel}: ${formattedError.message}`,
+    );
   }
 
   return {

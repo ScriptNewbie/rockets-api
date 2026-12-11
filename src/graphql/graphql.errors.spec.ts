@@ -1,8 +1,10 @@
+import { vi } from 'vitest';
 import {
   BadGatewayException,
   BadRequestException,
   HttpException,
   HttpStatus,
+  Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { CircuitOpenError, ResilienceTimeoutError } from '@nestjs/resilience';
@@ -11,6 +13,9 @@ import { formatGraphQLError } from './graphql.module.js';
 
 describe('formatGraphQLError', () => {
   it('masks unexpected non-HttpException error messages while stripping stacktraces', () => {
+    const logSpy = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
     const formatted = formatGraphQLError(
       {
         message: 'SQLITE_ERROR: syntax error near secret table',
@@ -27,6 +32,12 @@ describe('formatGraphQLError', () => {
     expect(formatted.extensions).toEqual({
       code: 'INTERNAL_SERVER_ERROR',
     });
+    // The masked cause is still logged server-side.
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('SQLITE_ERROR: syntax error near secret table'),
+      expect.any(String),
+    );
+    logSpy.mockRestore();
   });
 
   it('preserves HttpException and safe validation error messages and maps status codes', () => {
