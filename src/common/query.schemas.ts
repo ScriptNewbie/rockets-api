@@ -56,7 +56,20 @@ export const countryCodeSchema = z
   .regex(/^[a-zA-Z]{2}$/, 'Expected 2-letter ISO 3166-1 alpha-2 country code')
   .transform((value) => value.toUpperCase());
 
-export const idParamSchema = z.coerce.number().int().positive();
+/**
+ * Positive integer ID from a path/query string or a number. Only plain decimal digits are
+ * accepted, so `1e3`, `0x10`, `1.0` or `007` are rejected instead of silently coerced.
+ */
+export const idParamSchema = z
+  .union([
+    z.number(),
+    z
+      .string()
+      .trim()
+      .regex(/^[1-9]\d*$/, 'Expected a positive integer ID')
+      .transform(Number),
+  ])
+  .pipe(z.number().int().positive().max(Number.MAX_SAFE_INTEGER));
 
 export const idOrSlugParamSchema = z.string().trim().min(1).max(200);
 
