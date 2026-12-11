@@ -739,6 +739,15 @@ describe('GraphQL API (e2e)', () => {
       httpStatus: 400,
     });
     expect(typeof malformedJsonRes.body.errors[0].message).toBe('string');
+
+    // Express routes case-insensitively, so /GraphQL must get the GraphQL error shape too.
+    const upperCaseRes = await request(app.getHttpServer())
+      .post('/GraphQL')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .set('Content-Type', 'application/json')
+      .send('{invalid')
+      .expect(400);
+    expect(upperCaseRes.body.errors[0].extensions.code).toBe('BAD_REQUEST');
   });
 
   function overrideLaunchList(

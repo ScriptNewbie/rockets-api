@@ -38,7 +38,8 @@ function isGraphqlRequest(request: Request): boolean {
   const rawPath = (request.path || request.originalUrl || request.url || '')
     .split(/[?#]/)[0]
     .replace(/\/+$/, '');
-  return rawPath === '/graphql';
+  // Express routing is case-insensitive, so /GraphQL reaches Apollo too.
+  return rawPath.toLowerCase() === '/graphql';
 }
 
 /**
