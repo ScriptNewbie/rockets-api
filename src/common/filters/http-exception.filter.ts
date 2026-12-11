@@ -34,8 +34,15 @@ const STATUS_TO_LABEL: Record<number, string> = {
   [HttpStatus.INTERNAL_SERVER_ERROR]: 'Internal Server Error',
 };
 
+function isGraphqlRequest(request: Request): boolean {
+  const rawPath = (request.path || request.originalUrl || request.url || '')
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, '');
+  return rawPath === '/graphql';
+}
+
 /**
- * Formats HTTP exceptions into a uniform REST JSON envelope while leaving GraphQL errors untouched.
+ * Formats HTTP exceptions into a uniform REST JSON envelope (or GraphQL errors envelope on /graphql).
  */
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
@@ -50,10 +57,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
     const response = ctx.getResponse<Response>();
 
+    if (response.headersSent) {
+      return;
+    }
+
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let code = 'INTERNAL_SERVER_ERROR';
     let error = 'Internal Server Error';
     let message: string | string[] = 'An unexpected error occurred';
+    let retryAfter: number | undefined;
 
     if (exception instanceof HttpException) {
       statusCode = exception.getStatus();
@@ -91,12 +103,16 @@ export class HttpExceptionFilter implements ExceptionFilter {
         }
         if (
           typeof record.retryAfter === 'number' &&
-          Number.isFinite(record.retryAfter) &&
-          !response.headersSent &&
-          (typeof response.getHeader !== 'function' ||
-            !response.getHeader('Retry-After'))
+          Number.isFinite(record.retryAfter)
         ) {
-          response.setHeader('Retry-After', String(record.retryAfter));
+          retryAfter = record.retryAfter;
+          if (
+            !response.headersSent &&
+            (typeof response.getHeader !== 'function' ||
+              !response.getHeader('Retry-After'))
+          ) {
+            response.setHeader('Retry-After', String(record.retryAfter));
+          }
         }
       }
     } else if (exception instanceof Error) {
@@ -108,6 +124,23 @@ export class HttpExceptionFilter implements ExceptionFilter {
       this.logger.error(
         `Unhandled non-Error exception on ${request.method} ${request.url}`,
       );
+    }
+
+    if (isGraphqlRequest(request)) {
+      const gqlCode = code === 'UNAUTHORIZED' ? 'UNAUTHENTICATED' : code;
+      response.status(statusCode).json({
+        errors: [
+          {
+            message: Array.isArray(message) ? message.join('; ') : message,
+            extensions: {
+              code: gqlCode,
+              httpStatus: statusCode,
+              ...(retryAfter !== undefined ? { retryAfter } : {}),
+            },
+          },
+        ],
+      });
+      return;
     }
 
     response.status(statusCode).json({

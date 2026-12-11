@@ -697,4 +697,46 @@ describe('GraphQL API (e2e)', () => {
     },
     15_000,
   );
+
+  it('returns friendly GraphQL JSON errors on unexpected upstream HTML and pre-Apollo malformed JSON', async () => {
+    for (const status of [200, 502, 403]) {
+      mockUpstream.setEndpointOverride('vehicles', (_query, _req, res) => {
+        res.writeHead(status, { 'Content-Type': 'text/html; charset=UTF-8' });
+        res.end(
+          `<html><head><title>Error ${status}</title></head><body>Oops</body></html>`,
+        );
+        return true;
+      });
+
+      const res = await request(app.getHttpServer())
+        .post('/graphql')
+        .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+        .send({ query: '{ vehicle(slug: "falcon-9") { slug } }' })
+        .expect(200);
+
+      expect(res.body.errors[0].extensions).toEqual({
+        code: 'UPSTREAM_INVALID_RESPONSE',
+        httpStatus: 502,
+      });
+      expect(res.body.errors[0].message).toContain('HTML');
+      expect(res.body.errors[0].message).not.toContain('<html');
+    }
+
+    const malformedJsonRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .set('Content-Type', 'application/json')
+      .send('{invalid')
+      .expect(400);
+
+    expect(malformedJsonRes.headers['content-type']).toMatch(/application\/json/);
+    expect(malformedJsonRes.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+      DATA_ATTRIBUTION,
+    );
+    expect(malformedJsonRes.body.errors[0].extensions).toEqual({
+      code: 'BAD_REQUEST',
+      httpStatus: 400,
+    });
+    expect(typeof malformedJsonRes.body.errors[0].message).toBe('string');
+  });
 });
