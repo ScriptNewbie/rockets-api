@@ -598,4 +598,37 @@ describe('REST v1 API (e2e)', () => {
       await prodApp?.close();
     }
   });
+
+  it('returns friendly 502 UPSTREAM_INVALID_RESPONSE when upstream unexpectedly returns HTML', async () => {
+    mockUpstream.setEndpointOverride('vehicles', (_query, _req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=UTF-8' });
+      res.end('<html><body>Unexpected Maintenance Page</body></html>');
+      return true;
+    });
+
+    const html200Res = await request(app.getHttpServer())
+      .get('/v1/vehicles/falcon-9')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .expect(502);
+
+    expect(html200Res.body.code).toBe('UPSTREAM_INVALID_RESPONSE');
+    expect(html200Res.body.message).toContain('HTML');
+    expect(html200Res.body.message).not.toContain('<html');
+
+    mockUpstream.setEndpointOverride('vehicles', (_query, _req, res) => {
+      res.writeHead(502, { 'Content-Type': 'text/html; charset=UTF-8' });
+      res.end('<html><head><title>502 Bad Gateway</title></head></html>');
+      return true;
+    });
+
+    const html502Res = await request(app.getHttpServer())
+      .get('/v1/vehicles/falcon-9')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .expect(502);
+
+    expect(html502Res.body.code).toBe('UPSTREAM_INVALID_RESPONSE');
+    expect(html502Res.body.message).toContain('HTML');
+    expect(html502Res.body.message).toContain('502');
+    expect(html502Res.body.message).not.toContain('<html');
+  });
 });

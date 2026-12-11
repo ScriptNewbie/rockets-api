@@ -7,6 +7,7 @@ export class UpstreamHttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code: string = 'UPSTREAM_ERROR',
   ) {
     super(message);
     this.name = 'UpstreamHttpError';

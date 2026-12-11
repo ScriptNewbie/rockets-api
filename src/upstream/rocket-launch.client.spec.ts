@@ -269,6 +269,123 @@ describe('RocketLaunchClient', () => {
     ).rejects.toBeInstanceOf(BadGatewayException);
   });
 
+  it('returns friendly UPSTREAM_INVALID_RESPONSE errors when upstream returns unexpected HTML on 200, 403, 404 (/launches), or 5xx', async () => {
+    const client = createClient();
+
+    for (const htmlBody of [
+      '<html><body>Maintenance</body></html>',
+      '<!DOCTYPE html><html><head><title>Error</title></head><body>Oops</body></html>',
+      '<br />\n<b>Fatal error</b>: Allowed memory size exhausted in /app/index.php',
+    ]) {
+      globalThis.fetch = vi.fn().mockResolvedValue(
+        new Response(htmlBody, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=UTF-8' },
+        }),
+      ) as typeof fetch;
+
+      await expect(
+        client.fetchEntity('vehicles', {}, 'valid-key'),
+      ).rejects.toMatchObject({
+        response: {
+          statusCode: 502,
+          code: 'UPSTREAM_INVALID_RESPONSE',
+          message: expect.stringMatching(/unexpectedly returned an HTML page/i),
+        },
+      });
+    }
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response('<html><body>Cloudflare Access Denied</body></html>', {
+        status: 403,
+        headers: { 'content-type': 'text/html' },
+      }),
+    ) as typeof fetch;
+
+    await expect(
+      client.fetchEntity('vehicles', {}, 'valid-key'),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 502,
+        code: 'UPSTREAM_INVALID_RESPONSE',
+        message: expect.stringMatching(/HTML page \(HTTP 403\)/i),
+      },
+    });
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response('Forbidden', {
+        status: 403,
+        headers: { 'content-type': 'text/plain' },
+      }),
+    ) as typeof fetch;
+
+    await expect(
+      client.fetchEntity('vehicles', {}, 'bad-key'),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response('<!DOCTYPE html><html><body>404 Not Found</body></html>', {
+        status: 404,
+        headers: { 'content-type': 'text/html' },
+      }),
+    ) as typeof fetch;
+
+    await expect(
+      client.fetchEntity('launches', {}, 'valid-key'),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 502,
+        code: 'UPSTREAM_INVALID_RESPONSE',
+        message: expect.stringMatching(/HTML page \(HTTP 404\)/i),
+      },
+    });
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response('<html><head><title>502 Bad Gateway</title></head></html>', {
+        status: 502,
+        headers: { 'content-type': 'text/html' },
+      }),
+    ) as typeof fetch;
+
+    await expect(
+      client.fetchEntity('vehicles', {}, 'valid-key'),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 502,
+        code: 'UPSTREAM_INVALID_RESPONSE',
+        message: expect.stringMatching(/unexpected HTML error page \(HTTP 502\)/i),
+      },
+    });
+  });
+
+  it('parses valid JSON preceded by a UTF-8 BOM even with text/html content-type', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        `\uFEFF${JSON.stringify({
+          valid_auth: true,
+          count: 1,
+          limit: 25,
+          total: 1,
+          last_page: 1,
+          result: [{ id: 1, name: 'Falcon 9', company: { id: 1, name: 'SpaceX' } }],
+        })}`,
+        {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=UTF-8' },
+        },
+      ),
+    ) as typeof fetch;
+
+    const client = createClient();
+    const res = await client.fetchEntity<{ id: number }>(
+      'vehicles',
+      {},
+      'valid-key',
+    );
+    expect(res.result).toHaveLength(1);
+    expect(res.result[0].id).toBe(1);
+  });
+
   describe('resilience policy integration', () => {
     async function createResilientClient() {
       const moduleRef = await Test.createTestingModule({
@@ -449,6 +566,88 @@ describe('RocketLaunchClient', () => {
           'healthy-key',
         );
         expect(ok.result[0].id).toBe(1);
+      } finally {
+        await close();
+      }
+    });
+
+    it('retries 5xx HTML responses and rejects 403 HTML without retrying or opening the breaker', async () => {
+      const { client, close } = await createResilientClient();
+      try {
+        const html502Mock = vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response('<html><head><title>502 Bad Gateway</title></head></html>', {
+              status: 502,
+              headers: { 'content-type': 'text/html' },
+            }),
+          )
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({
+                valid_auth: true,
+                count: 1,
+                limit: 1,
+                total: 1,
+                last_page: 1,
+                result: [{ id: 1, name: 'Falcon 9' }],
+              }),
+              { status: 200, headers: { 'content-type': 'text/html; charset=UTF-8' } },
+            ),
+          );
+        globalThis.fetch = html502Mock as typeof fetch;
+
+        const recovered = await client.fetchEntity<{ id: number }>(
+          'vehicles',
+          { limit: 1 },
+          'valid-key',
+        );
+        expect(recovered.result[0].id).toBe(1);
+        expect(html502Mock).toHaveBeenCalledTimes(2);
+
+        const html403Mock = vi.fn().mockImplementation((_url: string) =>
+          Promise.resolve(
+            new Response('<html><body>Cloudflare WAF Challenge</body></html>', {
+              status: 403,
+              headers: { 'content-type': 'text/html' },
+            }),
+          ),
+        );
+        globalThis.fetch = html403Mock as typeof fetch;
+
+        for (let i = 0; i < 6; i += 1) {
+          await expect(
+            client.fetchEntity('vehicles', {}, 'valid-key'),
+          ).rejects.toMatchObject({
+            response: {
+              statusCode: 502,
+              code: 'UPSTREAM_INVALID_RESPONSE',
+            },
+          });
+        }
+        // 403 HTML must not be retried by @nestjs/resilience
+        expect(html403Mock).toHaveBeenCalledTimes(6);
+
+        // Circuit breaker on /vehicles stays closed after 403 HTML responses
+        globalThis.fetch = vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              valid_auth: true,
+              count: 1,
+              limit: 1,
+              total: 1,
+              last_page: 1,
+              result: [{ id: 1, name: 'Falcon 9' }],
+            }),
+            { status: 200 },
+          ),
+        ) as typeof fetch;
+        const okAfter403 = await client.fetchEntity<{ id: number }>(
+          'vehicles',
+          { limit: 1 },
+          'valid-key',
+        );
+        expect(okAfter403.result[0].id).toBe(1);
       } finally {
         await close();
       }
