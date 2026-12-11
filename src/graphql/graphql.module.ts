@@ -4,6 +4,13 @@ import { ApolloDriver, type ApolloDriverConfig } from '@nestjs/apollo';
 import { HttpException, HttpStatus, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GraphQLModule } from '@nestjs/graphql';
+import {
+  BulkheadFullError,
+  OutboundRateLimitError,
+  RejectionError,
+  ResilienceError,
+  ResilienceTimeoutError,
+} from '@nestjs/resilience';
 import type { Request, Response } from 'express';
 import type { GraphQLFormattedError } from 'graphql';
 import type { AuthenticatedRequest } from '../auth/api-key.guard.js';
@@ -25,9 +32,19 @@ import { TagsResolver } from './resolvers/tags.resolver.js';
 import { VehiclesResolver } from './resolvers/vehicles.resolver.js';
 import {
   createMaxAliasesRule,
-  createMaxComplexityRule,
+  createMaxComplexityPlugin,
   createMaxDepthRule,
 } from './validation-rules.js';
+
+export const GRAPHQL_RESOLVERS = [
+  LaunchesResolver,
+  CompaniesResolver,
+  VehiclesResolver,
+  LocationsResolver,
+  PadsResolver,
+  MissionsResolver,
+  TagsResolver,
+] as const;
 
 const STATUS_TO_GRAPHQL_CODE: Record<number, string> = {
   [HttpStatus.BAD_REQUEST]: 'BAD_USER_INPUT',
@@ -49,21 +66,87 @@ const SAFE_GRAPHQL_ERROR_CODES = new Set([
   'FORBIDDEN',
   'NOT_FOUND',
   'RATE_LIMITED',
+  'TIMEOUT',
+  'CIRCUIT_OPEN',
+  'BULKHEAD_FULL',
+  'OUTBOUND_RATE_LIMITED',
+  'SERVICE_UNAVAILABLE',
+  'UPSTREAM_ERROR',
+  'UPSTREAM_RATE_LIMITED',
+  'INDEX_WARMING_UP',
 ]);
+
+function unwrapError(error: unknown): unknown {
+  const unwrapped = unwrapResolverError(error);
+  if (unwrapped !== error) {
+    return unwrapped;
+  }
+  if (
+    error instanceof Error &&
+    'path' in error &&
+    error.path != null &&
+    'cause' in error &&
+    error.cause != null
+  ) {
+    return error.cause;
+  }
+  return error;
+}
 
 export function formatGraphQLError(
   formattedError: GraphQLFormattedError,
   error: unknown,
 ): GraphQLFormattedError {
-  const unwrapped = unwrapResolverError(error);
+  const unwrapped = unwrapError(error);
   const existingExtensions = { ...formattedError.extensions };
   delete existingExtensions.stacktrace;
   delete existingExtensions.originalError;
+
+  if (unwrapped instanceof ResilienceError) {
+    const isTimeout = unwrapped instanceof ResilienceTimeoutError;
+    const httpStatus = isTimeout
+      ? HttpStatus.GATEWAY_TIMEOUT
+      : HttpStatus.SERVICE_UNAVAILABLE;
+    let message = 'Service temporarily unavailable';
+    if (isTimeout) {
+      message = 'The operation timed out';
+    } else if (unwrapped instanceof BulkheadFullError) {
+      message = 'Server is at capacity';
+    } else if (unwrapped instanceof OutboundRateLimitError) {
+      message = 'Rate limit of a dependency exceeded';
+    }
+
+    const retryAfterFromError =
+      unwrapped instanceof RejectionError &&
+      typeof unwrapped.retryAfterMs === 'number' &&
+      Number.isFinite(unwrapped.retryAfterMs)
+        ? Math.max(1, Math.ceil(unwrapped.retryAfterMs / 1000))
+        : undefined;
+    const retryAfter =
+      typeof existingExtensions.retryAfter === 'number'
+        ? existingExtensions.retryAfter
+        : retryAfterFromError;
+
+    return {
+      message,
+      locations: formattedError.locations,
+      path: formattedError.path,
+      extensions: {
+        ...existingExtensions,
+        code: unwrapped.code,
+        httpStatus,
+        ...(retryAfter !== undefined ? { retryAfter } : {}),
+      },
+    };
+  }
 
   if (unwrapped instanceof HttpException) {
     const httpStatus = unwrapped.getStatus();
     const responseBody = unwrapped.getResponse();
     let message = unwrapped.message;
+    let explicitCode: string | undefined;
+    let retryAfter: number | undefined;
+
     if (typeof responseBody === 'string') {
       message = responseBody;
     } else if (responseBody && typeof responseBody === 'object') {
@@ -72,6 +155,18 @@ export function formatGraphQLError(
         message = record.message.join('; ');
       } else if (typeof record.message === 'string') {
         message = record.message;
+      }
+      if (
+        typeof record.code === 'string' &&
+        SAFE_GRAPHQL_ERROR_CODES.has(record.code)
+      ) {
+        explicitCode = record.code;
+      }
+      if (
+        typeof record.retryAfter === 'number' &&
+        Number.isFinite(record.retryAfter)
+      ) {
+        retryAfter = record.retryAfter;
       }
     }
 
@@ -82,10 +177,12 @@ export function formatGraphQLError(
       extensions: {
         ...existingExtensions,
         code:
+          explicitCode ??
           STATUS_TO_GRAPHQL_CODE[httpStatus] ??
           existingExtensions.code ??
           'INTERNAL_SERVER_ERROR',
         httpStatus,
+        ...(retryAfter !== undefined ? { retryAfter } : {}),
       },
     };
   }
@@ -146,6 +243,7 @@ class GraphQLLoadersModule {}
       ): ApolloDriverConfig => {
         const {
           enableGraphiql,
+          enableGraphqlIntrospection,
           writeGraphqlSchema,
           graphqlMaxDepth,
           graphqlMaxAliases,
@@ -164,12 +262,12 @@ class GraphQLLoadersModule {}
                 shouldPersistHeaders: false,
               }
             : false,
-          introspection: true,
+          introspection: enableGraphqlIntrospection,
           validationRules: [
             createMaxDepthRule(graphqlMaxDepth),
             createMaxAliasesRule(graphqlMaxAliases),
-            createMaxComplexityRule(graphqlMaxComplexity),
           ],
+          plugins: [createMaxComplexityPlugin(graphqlMaxComplexity)],
           context: ({ req, res }: { req: Request; res: Response }) => ({
             req: req as unknown as AuthenticatedRequest,
             res,
@@ -182,14 +280,6 @@ class GraphQLLoadersModule {}
       },
     }),
   ],
-  providers: [
-    LaunchesResolver,
-    CompaniesResolver,
-    VehiclesResolver,
-    LocationsResolver,
-    PadsResolver,
-    MissionsResolver,
-    TagsResolver,
-  ],
+  providers: [...GRAPHQL_RESOLVERS],
 })
 export class RocketsGraphQLModule {}

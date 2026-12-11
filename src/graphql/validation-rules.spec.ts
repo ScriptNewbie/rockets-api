@@ -1,6 +1,9 @@
-import { buildSchema, parse, validate } from 'graphql';
+import { buildSchema, GraphQLError, getOperationAST, parse, validate } from 'graphql';
+import type { GraphQLContext } from './graphql.context.js';
 import {
+  calculateOperationComplexity,
   createMaxAliasesRule,
+  createMaxComplexityPlugin,
   createMaxComplexityRule,
   createMaxDepthRule,
 } from './validation-rules.js';
@@ -15,9 +18,19 @@ const testSchema = buildSchema(`
     longitude: Float
   }
 
-  type Pad {
+  type Country {
+    code: String
+    name: String!
+  }
+
+  type PadRef {
     id: Int!
     name: String!
+  }
+
+  type Tag {
+    id: Int!
+    text: String!
     launches(filter: FilterInput): PaginatedLaunches!
   }
 
@@ -25,13 +38,23 @@ const testSchema = buildSchema(`
     id: Int!
     name: String!
     coordinates: Coordinates
-    pads: [Pad!]!
+    utcOffset: Float
+    pads: [PadRef!]!
+    launches(filter: FilterInput): PaginatedLaunches!
+  }
+
+  type Pad {
+    id: Int!
+    name: String!
+    location: Location!
+    launches(filter: FilterInput): PaginatedLaunches!
   }
 
   type Company {
     id: Int!
     name: String!
     active: Boolean
+    country: Country
     launches(filter: FilterInput): PaginatedLaunches!
   }
 
@@ -39,7 +62,8 @@ const testSchema = buildSchema(`
     id: Int!
     name: String!
     provider: Company!
-    pad: Location!
+    pad: Pad!
+    tags: [Tag!]!
   }
 
   type PaginatedLaunches {
@@ -167,7 +191,7 @@ describe('GraphQL validation rules', () => {
     expect(okErrors).toHaveLength(0);
   });
 
-  it('enforces weighted query complexity and scales collection costs by explicit limit', () => {
+  it('enforces weighted query complexity with default limit 25, variables, and nested list amplification', async () => {
     const lowLimitDoc = parse(`
       query {
         launches(filter: { limit: 10 }) {
@@ -182,27 +206,183 @@ describe('GraphQL validation rules', () => {
       validate(testSchema, lowLimitDoc, [createMaxComplexityRule(20)]),
     ).toHaveLength(0);
 
-    const abusiveMultiCollectionDoc = parse(`
+    // Omitting limit defaults to 25: one nested launches copy scores 134 (> 100), two copies score 268 (> 150).
+    const singleNestedDefaultDoc = parse(`
       query {
-        a: launches(filter: { limit: 25 }) {
+        launches {
           items {
-            id
-            name
             provider {
-              id
-              active
-              launches(filter: { limit: 25 }) {
-                items { id name }
+              launches {
+                items {
+                  id
+                }
               }
             }
           }
         }
       }
     `);
-    const complexityErrors = validate(testSchema, abusiveMultiCollectionDoc, [
-      createMaxComplexityRule(35),
-    ]);
-    expect(complexityErrors).toHaveLength(1);
-    expect(complexityErrors[0].extensions.code).toBe('BAD_USER_INPUT');
+    const singleOp = getOperationAST(singleNestedDefaultDoc, null)!;
+    expect(
+      calculateOperationComplexity(testSchema, singleNestedDefaultDoc, singleOp),
+    ).toBe(134);
+
+    const twoAliasesDefaultDoc = parse(`
+      query {
+        a: launches {
+          items {
+            provider {
+              launches {
+                items {
+                  id
+                }
+              }
+            }
+          }
+        }
+        b: launches {
+          items {
+            provider {
+              launches {
+                items {
+                  id
+                }
+              }
+            }
+          }
+        }
+      }
+    `);
+    expect(
+      validate(testSchema, twoAliasesDefaultDoc, [createMaxComplexityRule(150)]),
+    ).toHaveLength(1);
+
+    // Variable-driven limits are scored accurately by createMaxComplexityPlugin
+    const variableFilterDoc = parse(`
+      query ($filter: FilterInput) {
+        a: launches(filter: $filter) {
+          items {
+            provider {
+              launches(filter: $filter) {
+                items {
+                  id
+                }
+              }
+            }
+          }
+        }
+        b: launches(filter: $filter) {
+          items {
+            provider {
+              launches(filter: $filter) {
+                items {
+                  id
+                }
+              }
+            }
+          }
+        }
+      }
+    `);
+    const variableOp = getOperationAST(variableFilterDoc, null)!;
+    expect(
+      calculateOperationComplexity(testSchema, variableFilterDoc, variableOp, {
+        filter: { limit: 2 },
+      }),
+    ).toBe(38);
+    expect(
+      calculateOperationComplexity(testSchema, variableFilterDoc, variableOp, {
+        filter: { limit: 25 },
+      }),
+    ).toBe(268);
+    expect(
+      calculateOperationComplexity(testSchema, variableFilterDoc, variableOp),
+    ).toBe(268);
+
+    const plugin = createMaxComplexityPlugin(150);
+    const listener = await plugin.requestDidStart!({} as never);
+    await expect(
+      listener!.didResolveOperation!({
+        schema: testSchema,
+        document: variableFilterDoc,
+        operation: variableOp,
+        request: { variables: { filter: { limit: 2 } } },
+        contextValue: {} as GraphQLContext,
+      } as never),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      listener!.didResolveOperation!({
+        schema: testSchema,
+        document: variableFilterDoc,
+        operation: variableOp,
+        request: { variables: { filter: { limit: 25 } } },
+        contextValue: {} as GraphQLContext,
+      } as never),
+    ).rejects.toBeInstanceOf(GraphQLError);
+
+    // Embedded Launch.tags list amplification into Tag.launches exceeds 150
+    const tagLaunchAmplificationDoc = parse(`
+      query {
+        launches {
+          items {
+            tags {
+              launches {
+                items {
+                  id
+                }
+              }
+            }
+          }
+        }
+      }
+    `);
+    expect(
+      validate(testSchema, tagLaunchAmplificationDoc, [
+        createMaxComplexityRule(150),
+      ]),
+    ).toHaveLength(1);
+
+    // README-style hydrated launches(limit: 25) stays within default complexity budget (150)
+    const readmeQueryDoc = parse(`
+      query {
+        launches(filter: { limit: 25 }) {
+          items {
+            id
+            name
+            provider {
+              id
+              name
+              active
+              country {
+                code
+                name
+              }
+            }
+            pad {
+              id
+              location {
+                id
+                coordinates {
+                  latitude
+                  longitude
+                }
+                utcOffset
+                pads {
+                  id
+                }
+              }
+            }
+          }
+        }
+      }
+    `);
+    const readmeOp = getOperationAST(readmeQueryDoc, null)!;
+    expect(
+      calculateOperationComplexity(testSchema, readmeQueryDoc, readmeOp),
+    ).toBeLessThanOrEqual(150);
+    expect(
+      validate(testSchema, readmeQueryDoc, [createMaxComplexityRule(150)]),
+    ).toHaveLength(0);
   });
 });
