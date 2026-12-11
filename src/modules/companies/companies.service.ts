@@ -72,15 +72,14 @@ export class CompaniesService {
 
     const envelope = await this.upstreamClient.fetchEntity<UpstreamCompany>(
       'companies',
-      { slug: normalizedSlug, limit: 1 },
+      { slug: normalizedSlug, limit: 5 },
       apiKey,
     );
 
     await this.entityIndex.recordCompanies(envelope.result);
-    const matched =
-      envelope.result.find(
-        (company) => company.slug.toLowerCase() === normalizedSlug,
-      ) ?? envelope.result[0];
+    const matched = envelope.result.find(
+      (company) => company.slug.toLowerCase() === normalizedSlug,
+    );
     return matched ? normalizeCompany(matched) : null;
   }
 

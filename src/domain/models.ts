@@ -152,8 +152,8 @@ export interface EstimatedDate {
 }
 
 export interface LaunchTiming {
-  sortTimestamp: number;
-  sortDate: string;
+  sortTimestamp: number | null;
+  sortDate: string | null;
   windowOpen: string | null;
   t0: string | null;
   windowClose: string | null;

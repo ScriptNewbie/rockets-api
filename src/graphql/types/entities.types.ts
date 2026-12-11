@@ -24,11 +24,11 @@ export class EstimatedDateModel {
 
 @ObjectType('LaunchTiming')
 export class LaunchTimingModel {
-  @Field(() => Int)
-  sortTimestamp: number;
+  @Field(() => Int, { nullable: true })
+  sortTimestamp: number | null;
 
-  @Field(() => String)
-  sortDate: string;
+  @Field(() => String, { nullable: true })
+  sortDate: string | null;
 
   @Field(() => String, { nullable: true })
   windowOpen: string | null;

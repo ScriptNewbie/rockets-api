@@ -73,6 +73,27 @@ describe('CompaniesService', () => {
     expect(inactiveRes.items[0].active).toBe(false);
   });
 
+  it('requires exact slug match in findBySlug', async () => {
+    fetchEntityMock.mockResolvedValueOnce({
+      valid_auth: true,
+      count: 1,
+      limit: 5,
+      total: 1,
+      last_page: 1,
+      result: [
+        {
+          id: 99,
+          name: 'SpaceX Variant',
+          slug: 'spacex-variant',
+          inactive: false,
+          country: { code: 'US', name: 'United States' },
+        },
+      ],
+    });
+
+    expect(await service.findBySlug('spacex', 'key')).toBeNull();
+  });
+
   it('throws NotFoundException when company ID or slug is missing', async () => {
     fetchEntityMock.mockResolvedValue({
       valid_auth: true,

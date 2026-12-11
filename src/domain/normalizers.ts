@@ -63,16 +63,18 @@ function parseFiniteFloat(value: string | number | null | undefined): number | n
   return Number.isFinite(num) ? num : null;
 }
 
-function parseInteger(value: string | number | null | undefined): number {
+function parseOptionalInteger(
+  value: string | number | null | undefined,
+): number | null {
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? Math.trunc(value) : 0;
+    return Number.isFinite(value) ? Math.trunc(value) : null;
   }
   const str = normalizeNonEmptyString(value);
   if (!str) {
-    return 0;
+    return null;
   }
   const num = Number(str);
-  return Number.isFinite(num) ? Math.trunc(num) : 0;
+  return Number.isFinite(num) ? Math.trunc(num) : null;
 }
 
 function toIsoUtc(value: string | null | undefined): string | null {
@@ -445,8 +447,11 @@ export function normalizeLaunch(
   nowMs: number = Date.now(),
   padSlugOverride?: string,
 ): Launch {
-  const sortTimestamp = parseInteger(raw.sort_date);
-  const sortDate = new Date(sortTimestamp * 1000).toISOString();
+  const sortTimestamp = parseOptionalInteger(raw.sort_date);
+  const sortDate =
+    sortTimestamp !== null
+      ? new Date(sortTimestamp * 1000).toISOString()
+      : null;
   const providerSummary: CompanySummary = {
     id: raw.provider.id,
     name: raw.provider.name,
@@ -463,7 +468,7 @@ export function normalizeLaunch(
     cosparId: normalizeNonEmptyString(raw.cospar_id),
     result: normalizeLaunchResult(raw.result),
     suborbital: Boolean(raw.suborbital),
-    hasLaunched: sortTimestamp * 1000 <= nowMs,
+    hasLaunched: sortTimestamp !== null ? sortTimestamp * 1000 <= nowMs : false,
     timing: {
       sortTimestamp,
       sortDate,

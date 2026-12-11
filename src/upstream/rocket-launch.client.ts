@@ -57,18 +57,6 @@ export class RocketLaunchClient {
       }
 
       if (error instanceof UpstreamHttpError) {
-        if (error.status === HttpStatus.TOO_MANY_REQUESTS) {
-          throw new HttpException(
-            {
-              statusCode: HttpStatus.TOO_MANY_REQUESTS,
-              code: 'UPSTREAM_RATE_LIMITED',
-              message:
-                'Upstream RocketLaunch.Live rate limit exceeded. Please retry shortly.',
-            },
-            HttpStatus.TOO_MANY_REQUESTS,
-          );
-        }
-
         throw new BadGatewayException({
           statusCode: HttpStatus.BAD_GATEWAY,
           code: 'UPSTREAM_ERROR',
@@ -110,7 +98,6 @@ export class RocketLaunchClient {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${apiKey}`,
-        Accept: 'application/json',
         'User-Agent': 'rockets-api/1.0',
       },
       signal,
@@ -125,10 +112,16 @@ export class RocketLaunchClient {
       );
     }
 
+    // Treat 429 as a per-caller HTTP error so @nestjs/resilience does not retry or trip the shared breaker.
     if (response.status === HttpStatus.TOO_MANY_REQUESTS) {
-      throw new UpstreamHttpError(
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          code: 'UPSTREAM_RATE_LIMITED',
+          message:
+            'Upstream RocketLaunch.Live rate limit exceeded. Please retry shortly.',
+        },
         HttpStatus.TOO_MANY_REQUESTS,
-        'RocketLaunch.Live returned HTTP 429 Too Many Requests.',
       );
     }
 

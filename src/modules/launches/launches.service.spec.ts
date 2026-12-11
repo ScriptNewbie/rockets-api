@@ -130,6 +130,69 @@ describe('LaunchesService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it('enforces upcoming and past scope boundaries when caller passes conflicting dates', async () => {
+    const todayUtc = new Date().toISOString().slice(0, 10);
+
+    // upcoming + past afterDate clears after_date so upstream returns future launches only
+    await service.findAll(
+      { scope: 'upcoming', afterDate: '2000-01-01' },
+      'key',
+    );
+    expect(fetchEntityMock).toHaveBeenLastCalledWith(
+      'launches',
+      expect.objectContaining({ after_date: undefined, before_date: undefined }),
+      'key',
+    );
+
+    // upcoming + past beforeDate short-circuits with empty page and 0 upstream calls
+    fetchEntityMock.mockClear();
+    const emptyUpcoming = await service.findAll(
+      { scope: 'upcoming', beforeDate: '2000-01-01' },
+      'key',
+    );
+    expect(emptyUpcoming.items).toEqual([]);
+    expect(fetchEntityMock).not.toHaveBeenCalled();
+
+    // past + future beforeDate clamps before_date to todayUtc
+    await service.findAll({ scope: 'past', beforeDate: '2099-01-01' }, 'key');
+    expect(fetchEntityMock).toHaveBeenLastCalledWith(
+      'launches',
+      expect.objectContaining({ before_date: todayUtc, direction: 'desc' }),
+      'key',
+    );
+
+    // past + future afterDate short-circuits with empty page and 0 upstream calls
+    fetchEntityMock.mockClear();
+    const emptyPast = await service.findAll(
+      { scope: 'past', afterDate: '2099-01-01' },
+      'key',
+    );
+    expect(emptyPast.items).toEqual([]);
+    expect(fetchEntityMock).not.toHaveBeenCalled();
+  });
+
+  it('requires exact matches for findBySlug and findByCosparId', async () => {
+    fetchEntityMock.mockResolvedValueOnce({
+      valid_auth: true,
+      count: 1,
+      limit: 5,
+      total: 1,
+      last_page: 1,
+      result: [makeRawLaunch({ slug: 'other-launch' })],
+    });
+    expect(await service.findBySlug('nrol-53', 'key')).toBeNull();
+
+    fetchEntityMock.mockResolvedValueOnce({
+      valid_auth: true,
+      count: 1,
+      limit: 5,
+      total: 1,
+      last_page: 1,
+      result: [makeRawLaunch({ cospar_id: '1958-002' })],
+    });
+    expect(await service.findByCosparId('1958-001', 'key')).toBeNull();
+  });
+
   it('resolves vehicleSlug and returns empty result without hitting launches if slug misses', async () => {
     resolveEntityIdBySlugMock.mockResolvedValueOnce(1);
     await service.findAll({ vehicleSlug: 'falcon-9' }, 'key');

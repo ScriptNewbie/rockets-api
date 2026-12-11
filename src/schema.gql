@@ -93,8 +93,8 @@ enum LaunchScope {
 type LaunchTiming {
   dateDisplay: String
   estimatedDate: EstimatedDate
-  sortDate: String!
-  sortTimestamp: Int!
+  sortDate: String
+  sortTimestamp: Int
   t0: String
   windowClose: String
   windowOpen: String

@@ -5,10 +5,16 @@ import {
   HttpStatus,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { ResilienceService } from '@nestjs/resilience';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import {
+  CircuitOpenError,
+  ResilienceModule,
+  ResilienceTimeoutError,
+  type ResilienceService,
+} from '@nestjs/resilience';
 import { vi } from 'vitest';
-import { APP_CONFIG_KEY } from '../config/app.config.js';
+import { APP_CONFIG_KEY, loadAppConfig } from '../config/app.config.js';
 import { RocketLaunchClient } from './rocket-launch.client.js';
 
 describe('RocketLaunchClient', () => {
@@ -40,7 +46,7 @@ describe('RocketLaunchClient', () => {
     vi.restoreAllMocks();
   });
 
-  it('passes Bearer token and tolerates text/html content-type for JSON payloads', async () => {
+  it('passes Bearer token without Accept header and tolerates text/html content-type', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -70,12 +76,47 @@ describe('RocketLaunchClient', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://fdo.rocketlaunch.live/json/companies?slug=spacex');
-    expect((init.headers as Record<string, string>).Authorization).toBe(
-      'Bearer caller-api-key',
-    );
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer caller-api-key');
+    expect(headers.Accept).toBeUndefined();
   });
 
-  it('unwraps nested { response: ... } envelopes returned by /launches when Accept: application/json is sent', async () => {
+  it('parses real flat /launches payloads cleanly', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          valid_auth: true,
+          count: 1,
+          limit: 1,
+          total: 113,
+          last_page: 113,
+          result: [
+            {
+              id: 6338,
+              cospar_id: null,
+              sort_date: '1796997600',
+              name: 'NROL-53',
+              provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+              vehicle: { id: 1, name: 'Falcon 9', company_id: 1, slug: 'falcon-9' },
+              slug: 'nrol-53',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    ) as typeof fetch;
+
+    const client = createClient();
+    const res = await client.fetchEntity<{ id: number; slug: string }>(
+      'launches',
+      { limit: 1 },
+      'caller-api-key',
+    );
+    expect(res.total).toBe(113);
+    expect(res.result[0].slug).toBe('nrol-53');
+  });
+
+  it('unwraps nested { response: ... } envelopes defensively when returned by /launches', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -223,5 +264,172 @@ describe('RocketLaunchClient', () => {
     await expect(
       client.fetchEntity('launches', {}, 'valid-key'),
     ).rejects.toBeInstanceOf(BadGatewayException);
+  });
+
+  describe('resilience policy integration', () => {
+    async function createResilientClient() {
+      const moduleRef = await Test.createTestingModule({
+        imports: [
+          ConfigModule.forRoot({
+            isGlobal: true,
+            ignoreEnvFile: true,
+            load: [loadAppConfig],
+          }),
+          ResilienceModule.forRoot({
+            presets: {
+              rocketLaunchLive: {
+                timeout: 120,
+                retry: {
+                  attempts: 2,
+                  backoff: { delay: '5ms', maxDelay: '10ms' },
+                },
+                circuitBreaker: {
+                  failureRateThreshold: 50,
+                  minimumCalls: 4,
+                  openDuration: '1s',
+                },
+              },
+            },
+          }),
+        ],
+        providers: [RocketLaunchClient],
+      }).compile();
+
+      return {
+        client: moduleRef.get(RocketLaunchClient),
+        close: () => moduleRef.close(),
+      };
+    }
+
+    it('retries transient 5xx failures and succeeds on retry', async () => {
+      const { client, close } = await createResilientClient();
+      try {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(new Response('Bad Gateway', { status: 502 }))
+          .mockResolvedValueOnce(
+            new Response(
+              JSON.stringify({
+                valid_auth: true,
+                count: 1,
+                limit: 1,
+                total: 1,
+                last_page: 1,
+                result: [{ id: 1, slug: 'spacex' }],
+              }),
+              { status: 200 },
+            ),
+          );
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        const res = await client.fetchEntity<{ id: number }>(
+          'companies',
+          { limit: 1 },
+          'valid-key',
+        );
+        expect(res.result[0].id).toBe(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        await close();
+      }
+    });
+
+    it('aborts slow upstream calls with ResilienceTimeoutError', async () => {
+      const { client, close } = await createResilientClient();
+      try {
+        globalThis.fetch = vi.fn().mockImplementation(
+          (_url: string, init?: RequestInit) =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener(
+                'abort',
+                () => reject(init.signal?.reason),
+                { once: true },
+              );
+            }),
+        ) as typeof fetch;
+
+        await expect(
+          client.fetchEntity('launches', {}, 'valid-key'),
+        ).rejects.toBeInstanceOf(ResilienceTimeoutError);
+      } finally {
+        await close();
+      }
+    });
+
+    it('opens the circuit breaker on repeated 5xx errors', async () => {
+      const { client, close } = await createResilientClient();
+      try {
+        const fetchMock = vi
+          .fn()
+          .mockImplementation(() =>
+            Promise.resolve(new Response('Unavailable', { status: 503 })),
+          );
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        // With attempts: 2, 2 calls produce 4 recorded attempts (meeting minimumCalls: 4).
+        await expect(
+          client.fetchEntity('launches', {}, 'valid-key'),
+        ).rejects.toBeInstanceOf(BadGatewayException);
+        await expect(
+          client.fetchEntity('launches', {}, 'valid-key'),
+        ).rejects.toBeInstanceOf(BadGatewayException);
+
+        const callsBeforeOpen = fetchMock.mock.calls.length;
+        await expect(
+          client.fetchEntity('launches', {}, 'valid-key'),
+        ).rejects.toBeInstanceOf(CircuitOpenError);
+        expect(fetchMock).toHaveBeenCalledTimes(callsBeforeOpen);
+      } finally {
+        await close();
+      }
+    });
+
+    it('does not retry 429 or let one caller 429 open the shared circuit breaker', async () => {
+      const { client, close } = await createResilientClient();
+      try {
+        const fetchMock = vi.fn().mockImplementation(
+          (_url: string, init?: RequestInit) => {
+            const auth = (init?.headers as Record<string, string>)?.Authorization;
+            if (auth === 'Bearer rate-limited-key') {
+              return Promise.resolve(
+                new Response('Too Many Requests', { status: 429 }),
+              );
+            }
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  valid_auth: true,
+                  count: 1,
+                  limit: 1,
+                  total: 1,
+                  last_page: 1,
+                  result: [{ id: 1, slug: 'spacex' }],
+                }),
+                { status: 200 },
+              ),
+            );
+          },
+        );
+        globalThis.fetch = fetchMock as typeof fetch;
+
+        for (let i = 0; i < 6; i++) {
+          await expect(
+            client.fetchEntity('launches', {}, 'rate-limited-key'),
+          ).rejects.toBeInstanceOf(HttpException);
+        }
+        // No retries on 429 => exactly 6 upstream calls
+        expect(fetchMock).toHaveBeenCalledTimes(6);
+
+        // Another caller's valid key still works immediately (breaker stays closed)
+        const ok = await client.fetchEntity<{ id: number }>(
+          'companies',
+          { limit: 1 },
+          'healthy-key',
+        );
+        expect(ok.result[0].id).toBe(1);
+      } finally {
+        await close();
+      }
+    });
   });
 });

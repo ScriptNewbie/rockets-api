@@ -104,13 +104,18 @@ export class LaunchesService {
         ? 'all'
         : 'upcoming');
 
+    const todayUtc = new Date().toISOString().slice(0, 10);
     let afterDate = filter.afterDate;
     let beforeDate = filter.beforeDate;
     let direction = filter.direction;
 
     if (effectiveScope === 'past') {
-      beforeDate ??= new Date().toISOString().slice(0, 10);
       direction ??= 'desc';
+      if (afterDate && afterDate > todayUtc) {
+        return emptyPaginatedResult(page, limit);
+      }
+      beforeDate =
+        beforeDate && beforeDate <= todayUtc ? beforeDate : todayUtc;
     } else if (effectiveScope === 'all') {
       if (
         !afterDate &&
@@ -121,8 +126,13 @@ export class LaunchesService {
         afterDate = '1900-01-01';
       }
     } else if (effectiveScope === 'upcoming') {
-      if (beforeDate && !afterDate) {
-        afterDate = new Date().toISOString().slice(0, 10);
+      if (beforeDate && beforeDate < todayUtc) {
+        return emptyPaginatedResult(page, limit);
+      }
+      if (afterDate && afterDate < todayUtc) {
+        afterDate = beforeDate ? todayUtc : undefined;
+      } else if (beforeDate && !afterDate) {
+        afterDate = todayUtc;
       }
     }
 
@@ -160,14 +170,13 @@ export class LaunchesService {
 
     const envelope = await this.upstreamClient.fetchEntity<UpstreamLaunch>(
       'launches',
-      { slug: normalizedSlug, limit: 1 },
+      { slug: normalizedSlug, limit: 5 },
       apiKey,
     );
 
     const items = await this.indexAndNormalizeLaunches(envelope.result);
     return (
       items.find((launch) => launch.slug.toLowerCase() === normalizedSlug) ??
-      items[0] ??
       null
     );
   }
@@ -183,12 +192,17 @@ export class LaunchesService {
 
     const envelope = await this.upstreamClient.fetchEntity<UpstreamLaunch>(
       'launches',
-      { cospar_id: trimmed, limit: 1 },
+      { cospar_id: trimmed, limit: 5 },
       apiKey,
     );
 
     const items = await this.indexAndNormalizeLaunches(envelope.result);
-    return items[0] ?? null;
+    const normalizedCospar = trimmed.toLowerCase();
+    return (
+      items.find(
+        (launch) => launch.cosparId?.toLowerCase() === normalizedCospar,
+      ) ?? null
+    );
   }
 
   async getByCosparIdOrThrow(
