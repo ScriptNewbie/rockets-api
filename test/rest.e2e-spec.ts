@@ -51,12 +51,13 @@ describe('REST v1 API (e2e)', () => {
     }
   });
 
-  it('serves /health publicly and /docs-json OpenAPI document without auth', async () => {
+  it('serves /health publicly via Terminus and /docs-json OpenAPI document without auth', async () => {
     const healthRes = await request(app.getHttpServer())
       .get('/health')
       .expect(200);
     expect(healthRes.body.status).toBe('ok');
-    expect(healthRes.body.database).toBe('ok');
+    expect(healthRes.body.info?.database?.status).toBe('up');
+    expect(healthRes.body.details?.database?.status).toBe('up');
     expect(healthRes.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
       DATA_ATTRIBUTION,
     );
@@ -218,5 +219,114 @@ describe('REST v1 API (e2e)', () => {
       .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
       .expect(200);
     expect(missionRes.body.data.launchId).toBe(6338);
+  });
+
+  it('omits Accept header upstream, clamps scope date overrides, and returns 404 for unknown entities', async () => {
+    const upcomingWithOldAfter = await request(app.getHttpServer())
+      .get('/v1/launches/upcoming?afterDate=2000-01-01')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .expect(200);
+
+    expect(
+      upcomingWithOldAfter.body.data.map((l: { id: number }) => l.id),
+    ).not.toContain(6137);
+    expect(
+      mockUpstream.requests
+        .filter((r) => r.endpoint === 'launches')
+        .every((r) => !r.accept?.includes('application/json')),
+    ).toBe(true);
+
+    const pastWithFutureBefore = await request(app.getHttpServer())
+      .get('/v1/launches/past?beforeDate=2099-01-01')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .expect(200);
+    expect(
+      pastWithFutureBefore.body.data.every(
+        (l: { hasLaunched: boolean }) => l.hasLaunched === true,
+      ),
+    ).toBe(true);
+
+    mockUpstream.resetRequests();
+    const impossibleUpcoming = await request(app.getHttpServer())
+      .get('/v1/launches/upcoming?beforeDate=2000-01-01')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .expect(200);
+    expect(impossibleUpcoming.body.data).toEqual([]);
+    expect(mockUpstream.requests).toHaveLength(0);
+
+    for (const path of [
+      '/v1/companies/99999999',
+      '/v1/companies/nonexistent-company-slug',
+      '/v1/vehicles/99999999',
+      '/v1/vehicles/nonexistent-vehicle-slug',
+      '/v1/locations/99999999',
+      '/v1/locations/nonexistent-location-slug',
+      '/v1/pads/99999999',
+      '/v1/pads/nonexistent-pad-slug',
+      '/v1/tags/99999999',
+      '/v1/tags/nonexistent-tag-slug',
+      '/v1/missions/99999999',
+      '/v1/launches/nonexistent-launch-slug',
+    ]) {
+      await request(app.getHttpServer())
+        .get(path)
+        .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+        .expect(404);
+    }
+  });
+
+  it('enforces per-caller rate limiting with 429 and Retry-After while exempting /health', async () => {
+    const prevLimit = process.env.THROTTLE_LIMIT;
+    const prevTtl = process.env.THROTTLE_TTL_MS;
+    let throttledApp: INestApplication<App> | undefined;
+
+    try {
+      process.env.THROTTLE_LIMIT = '3';
+      process.env.THROTTLE_TTL_MS = '60000';
+
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule],
+      }).compile();
+      throttledApp = moduleRef.createNestApplication();
+      configureApp(throttledApp);
+      await throttledApp.init();
+    } finally {
+      if (prevLimit === undefined) {
+        delete process.env.THROTTLE_LIMIT;
+      } else {
+        process.env.THROTTLE_LIMIT = prevLimit;
+      }
+      if (prevTtl === undefined) {
+        delete process.env.THROTTLE_TTL_MS;
+      } else {
+        process.env.THROTTLE_TTL_MS = prevTtl;
+      }
+    }
+
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        await request(throttledApp.getHttpServer())
+          .get('/v1/companies?limit=1')
+          .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+          .expect(200);
+      }
+
+      const blocked = await request(throttledApp.getHttpServer())
+        .get('/v1/companies?limit=1')
+        .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+        .expect(429);
+      expect(blocked.headers['retry-after']).toBeDefined();
+
+      // Another caller key is isolated and unaffected
+      await request(throttledApp.getHttpServer())
+        .get('/v1/companies?limit=1')
+        .set('Authorization', 'Bearer separate-caller-key')
+        .expect(401);
+
+      // /health is annotated with @SkipThrottle()
+      await request(throttledApp.getHttpServer()).get('/health').expect(200);
+    } finally {
+      await throttledApp?.close();
+    }
   });
 });

@@ -19,6 +19,7 @@ export interface RecordedUpstreamRequest {
   endpoint: string;
   query: Record<string, string>;
   authorization: string | undefined;
+  accept: string | undefined;
 }
 
 export const VALID_TEST_API_KEY = 'valid-test-key';
@@ -428,7 +429,8 @@ export class MockRocketLaunchServer {
       query[k] = v;
     }
     const authorization = req.headers.authorization;
-    this.requests.push({ endpoint, query, authorization });
+    const accept = req.headers.accept;
+    this.requests.push({ endpoint, query, authorization, accept });
 
     const bearer = authorization?.replace(/^Bearer\s+/i, '').trim() ?? '';
     const isLaunches = endpoint === 'launches';

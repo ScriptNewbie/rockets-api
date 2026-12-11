@@ -4,7 +4,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
-import { DATA_ATTRIBUTION } from '../src/common/attribution.js';
+import { ATTRIBUTION_HEADER, DATA_ATTRIBUTION } from '../src/common/attribution.js';
 import {
   MockRocketLaunchServer,
   VALID_TEST_API_KEY,
@@ -238,5 +238,256 @@ describe('GraphQL API (e2e)', () => {
       .expect(200);
 
     expect(conflictRes.body.errors[0].extensions.code).toBe('BAD_USER_INPUT');
+  });
+
+  it('sets X-Data-Attribution on single-item queries and returns null for unknown entities', async () => {
+    const singleLaunchRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: '{ launch(slug: "nrol-53") { id name } }',
+      })
+      .expect(200);
+
+    expect(singleLaunchRes.body.errors).toBeUndefined();
+    expect(singleLaunchRes.body.data.launch).toEqual({
+      id: 6338,
+      name: 'NROL-53',
+    });
+    expect(singleLaunchRes.headers[ATTRIBUTION_HEADER.toLowerCase()]).toBe(
+      DATA_ATTRIBUTION,
+    );
+
+    const missingRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: `
+          query {
+            launch(slug: "nonexistent-launch-slug") { id }
+            company(id: 99999999) { id }
+            vehicle(slug: "nonexistent-vehicle-slug") { id }
+            location(slug: "nonexistent-location-slug") { id }
+            pad(slug: "nonexistent-pad-slug") { id }
+            mission(id: 99999999) { id }
+            tag(slug: "nonexistent-tag-slug") { id }
+          }
+        `,
+      })
+      .expect(200);
+
+    expect(missingRes.body.errors).toBeUndefined();
+    expect(missingRes.body.data).toEqual({
+      launch: null,
+      company: null,
+      vehicle: null,
+      location: null,
+      pad: null,
+      mission: null,
+      tag: null,
+    });
+  });
+
+  it('creates fresh DataLoaders per request rather than sharing across requests', async () => {
+    const query = `
+      query {
+        launches(filter: { scope: UPCOMING, limit: 1 }) {
+          items {
+            id
+            provider { id active }
+          }
+        }
+      }
+    `;
+
+    mockUpstream.resetRequests();
+    await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({ query })
+      .expect(200);
+    expect(
+      mockUpstream.requests.filter((r) => r.endpoint === 'companies'),
+    ).toHaveLength(1);
+
+    mockUpstream.resetRequests();
+    await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({ query })
+      .expect(200);
+    expect(
+      mockUpstream.requests.filter((r) => r.endpoint === 'companies'),
+    ).toHaveLength(1);
+  });
+
+  it('rejects queries exceeding depth, alias, or complexity limits while allowing deep introspection', async () => {
+    const deepIntrospection = await request(app.getHttpServer())
+      .post('/graphql')
+      .send({
+        query: `
+          query {
+            __schema {
+              types {
+                fields {
+                  type {
+                    ofType {
+                      ofType {
+                        ofType {
+                          name
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        `,
+      })
+      .expect(200);
+    expect(deepIntrospection.body.errors).toBeUndefined();
+
+    const tooDeep = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: `
+          query {
+            launches(filter: { limit: 1 }) {
+              items {
+                provider {
+                  launches(filter: { limit: 1 }) {
+                    items {
+                      pad {
+                        name
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        `,
+      })
+      .expect(400);
+    expect(tooDeep.body.errors[0].extensions.code).toBe(
+      'GRAPHQL_VALIDATION_FAILED',
+    );
+    expect(tooDeep.body.errors[0].message).toMatch(/depth/i);
+
+    const aliasFields = Array.from(
+      { length: 16 },
+      (_, idx) => `c${idx}: company(slug: "spacex") { id }`,
+    ).join('\n');
+    const tooManyAliases = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({ query: `query { ${aliasFields} }` })
+      .expect(400);
+    expect(tooManyAliases.body.errors[0].extensions.code).toBe(
+      'GRAPHQL_VALIDATION_FAILED',
+    );
+    expect(tooManyAliases.body.errors[0].message).toMatch(/aliases/i);
+
+    const complexAliases = Array.from(
+      { length: 4 },
+      (_, idx) => `
+        l${idx}: launches(filter: { limit: 25 }) {
+          items {
+            id
+            name
+            slug
+            provider {
+              id
+              name
+              active
+              country { code name }
+            }
+            pad {
+              id
+              name
+              location {
+                id
+                coordinates { latitude longitude }
+              }
+            }
+          }
+        }
+      `,
+    ).join('\n');
+    const tooComplex = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({ query: `query { ${complexAliases} }` })
+      .expect(400);
+    expect(tooComplex.body.errors[0].extensions.code).toBe(
+      'GRAPHQL_VALIDATION_FAILED',
+    );
+    expect(tooComplex.body.errors[0].message).toMatch(/complexity/i);
+  });
+
+  it('counts each GraphQL HTTP request once toward rate limiting even with multiple ResolveField calls', async () => {
+    const prevLimit = process.env.THROTTLE_LIMIT;
+    const prevTtl = process.env.THROTTLE_TTL_MS;
+    let throttledApp: INestApplication<App> | undefined;
+
+    try {
+      process.env.THROTTLE_LIMIT = '2';
+      process.env.THROTTLE_TTL_MS = '60000';
+
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule],
+      }).compile();
+      throttledApp = moduleRef.createNestApplication();
+      configureApp(throttledApp);
+      await throttledApp.init();
+    } finally {
+      if (prevLimit === undefined) {
+        delete process.env.THROTTLE_LIMIT;
+      } else {
+        process.env.THROTTLE_LIMIT = prevLimit;
+      }
+      if (prevTtl === undefined) {
+        delete process.env.THROTTLE_TTL_MS;
+      } else {
+        process.env.THROTTLE_TTL_MS = prevTtl;
+      }
+    }
+
+    const heavyResolveQuery = `
+      query {
+        launches(filter: { scope: UPCOMING, limit: 2 }) {
+          items {
+            id
+            provider { id active country { code name } }
+            pad { id location { id coordinates { latitude } pads { id } } }
+          }
+        }
+      }
+    `;
+
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const res = await request(throttledApp.getHttpServer())
+          .post('/graphql')
+          .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+          .send({ query: heavyResolveQuery })
+          .expect(200);
+        expect(res.body.errors).toBeUndefined();
+      }
+
+      const blocked = await request(throttledApp.getHttpServer())
+        .post('/graphql')
+        .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+        .send({ query: heavyResolveQuery })
+        .expect(200);
+
+      expect(blocked.headers['retry-after']).toBeDefined();
+      expect(blocked.body.errors[0].extensions.code).toBe('RATE_LIMITED');
+      expect(blocked.body.errors[0].extensions.httpStatus).toBe(429);
+    } finally {
+      await throttledApp?.close();
+    }
   });
 });

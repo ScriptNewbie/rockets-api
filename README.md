@@ -2,7 +2,7 @@
 
 Clean REST (`/v1`) and GraphQL (`/graphql`) abstraction layer over the [RocketLaunch.Live API](https://www.rocketlaunch.live/api), built with NestJS 12, TypeScript, Zod (`StandardSchemaValidationPipe`), OpenAPI (`@nestjs/swagger`), Apollo GraphQL, `@nestjs/resilience`, and Drizzle ORM (`@nestjs/drizzle` + `@libsql/client`).
 
-> **Attribution:** Data by RocketLaunch.Live. Every HTTP response sets `X-Data-Attribution: Data by RocketLaunch.Live` and includes `"attribution": "Data by RocketLaunch.Live"` in collection, item, and GraphQL responses.
+> **Attribution:** Data by RocketLaunch.Live. Every REST and GraphQL HTTP response sets the `X-Data-Attribution: Data by RocketLaunch.Live` header, and REST responses plus GraphQL paginated connections also include `"attribution": "Data by RocketLaunch.Live"` in the JSON payload.
 
 ---
 
@@ -58,6 +58,13 @@ Available settings (see [`.env.example`](file:///Users/marcin/Programowanie/rock
 - `ENTITY_INDEX_TTL_MS` (default `21600000` / 6h)
 - `LAUNCH_UPCOMING_INDEX_TTL_MS` (default `900000` / 15m)
 - `LAUNCH_BACKFILL_TTL_MS` (default `86400000` / 24h)
+- `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST` (default `12`)
+- `THROTTLE_TTL_MS` (default `60000` / 1m)
+- `THROTTLE_LIMIT` (default `120` requests per TTL window per caller key or IP)
+- `GRAPHQL_MAX_DEPTH` (default `6`)
+- `GRAPHQL_MAX_ALIASES` (default `15`)
+- `GRAPHQL_MAX_COMPLEXITY` (default `150`)
+- `WRITE_GRAPHQL_SCHEMA` (default `false` so boot works on read-only filesystems; run `bun run build && bun run schema:generate` after schema changes)
 - `ENABLE_DOCS` (default `true`)
 - `ENABLE_GRAPHIQL` (default `true`)
 
@@ -105,7 +112,7 @@ All collection endpoints accept `page` (`>= 1`) and `limit` (`1..25`, upstream c
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /health` | Service and SQLite index health check (public) |
+| `GET /health` | `@nestjs/terminus` health check verifying service & SQLite index status (`status: "ok"`, `info.database.status: "up"`, public & exempt from throttling) |
 | `GET /v1/launches` | Query launches (`scope=upcoming\|past\|all`, `direction`, `afterDate`, `beforeDate`, `modifiedSince`, `cosparId`, `providerId`, `providerSlug`, `vehicleId`, `vehicleSlug`, `locationId`, `locationSlug`, `padId`, `padSlug`, `tagId`, `tagSlug`, `state`, `country`, `search`) |
 | `GET /v1/launches/upcoming` | Shortcut for upcoming launches |
 | `GET /v1/launches/past` | Shortcut for past launches (defaults to reverse chronological order) |
@@ -151,10 +158,11 @@ curl -H "Authorization: Bearer $RLL_KEY" \
 
 ## GraphQL API (`/graphql`)
 
-The code-first GraphQL schema (`src/schema.gql`) exposes unified types with per-request `DataLoader` batching and lazy hydration:
+The code-first GraphQL schema (`src/schema.gql`) exposes unified types with per-request `DataLoader` batching, lazy hydration, and query validation rules enforcing maximum depth (`GRAPHQL_MAX_DEPTH`), aliases (`GRAPHQL_MAX_ALIASES`), and complexity (`GRAPHQL_MAX_COMPLEXITY`) while exempting schema introspection (`__schema`, `__type`, `__typename`):
 
 - Selecting summary fields (`provider { id name slug }`, `vehicle { id name slug }`, `pad { id name location { id name slug } }`) inside `launches` executes **zero extra upstream calls**.
 - Selecting enriched fields (`provider { active country { code name } }`, `location { coordinates { latitude longitude } utcOffset pads { id name } }`, `mission { launch { ... } }`) automatically batches and deduplicates lookups per request.
+- Per-caller rate limiting (`@nestjs/throttler`) tracks hashed API keys (or normalized IPs before auth) and counts each GraphQL HTTP request once regardless of how many root or nested fields it resolves.
 
 ### Example GraphQL queries
 
@@ -262,7 +270,8 @@ This repository includes a multi-stage [Dockerfile](file:///Users/marcin/Program
      - `NODE_ENV=production`
      - `PORT=3000`
      - `DATABASE_URL=file:/app/data/index.sqlite`
-   - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`.
+   - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`, `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`, `GRAPHQL_MAX_DEPTH`, `GRAPHQL_MAX_ALIASES`, `GRAPHQL_MAX_COMPLEXITY`.
+   - `WRITE_GRAPHQL_SCHEMA` defaults to `false`, so container filesystems remain read-only at runtime.
    - **Do not configure an upstream API key env var**—consumers pass their own RocketLaunch.Live API key per request via `Authorization: Bearer` or `X-API-Key`.
 5. **Replicas / Scaling**
    - Keep **1 replica** while using local SQLite (`file:/app/data/index.sqlite`), since SQLite is single-writer per file.
