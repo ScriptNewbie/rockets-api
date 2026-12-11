@@ -1,0 +1,242 @@
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { App } from 'supertest/types.js';
+import { AppModule } from '../src/app.module.js';
+import { configureApp } from '../src/app.setup.js';
+import { DATA_ATTRIBUTION } from '../src/common/attribution.js';
+import {
+  MockRocketLaunchServer,
+  VALID_TEST_API_KEY,
+} from './helpers/mock-upstream.js';
+
+describe('GraphQL API (e2e)', () => {
+  let mockUpstream: MockRocketLaunchServer;
+  let app: INestApplication<App>;
+  const origUpstreamUrl = process.env.UPSTREAM_BASE_URL;
+  const origDatabaseUrl = process.env.DATABASE_URL;
+
+  beforeAll(async () => {
+    mockUpstream = new MockRocketLaunchServer();
+    await mockUpstream.start();
+
+    process.env.UPSTREAM_BASE_URL = mockUpstream.url;
+    process.env.DATABASE_URL = 'file::memory:';
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+  });
+
+  beforeEach(() => {
+    mockUpstream.resetRequests();
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await mockUpstream.stop();
+    if (origUpstreamUrl === undefined) {
+      delete process.env.UPSTREAM_BASE_URL;
+    } else {
+      process.env.UPSTREAM_BASE_URL = origUpstreamUrl;
+    }
+    if (origDatabaseUrl === undefined) {
+      delete process.env.DATABASE_URL;
+    } else {
+      process.env.DATABASE_URL = origDatabaseUrl;
+    }
+  });
+
+  it('allows schema introspection without an API key and blocks data queries without auth', async () => {
+    const introspectionRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .send({ query: '{ __schema { queryType { name } } }' })
+      .expect(200);
+
+    expect(introspectionRes.body.errors).toBeUndefined();
+    expect(introspectionRes.body.data.__schema.queryType.name).toBe('Query');
+
+    const unauthRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .send({ query: '{ launches { items { id } } }' })
+      .expect(200);
+
+    expect(unauthRes.body.errors[0].extensions.code).toBe('UNAUTHENTICATED');
+
+    const badKeyRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', 'Bearer wrong-key')
+      .send({ query: '{ companies { items { id } } }' })
+      .expect(200);
+
+    expect(badKeyRes.body.errors[0].extensions.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('serves summary fields in a single upstream call and deduplicates nested hydration via DataLoader', async () => {
+    const summaryRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: `
+          query {
+            launches(filter: { scope: UPCOMING, limit: 10 }) {
+              attribution
+              items {
+                id
+                name
+                provider { id name slug }
+                vehicle { id name slug }
+                pad { id name location { id name slug } }
+              }
+            }
+          }
+        `,
+      })
+      .expect(200);
+
+    expect(summaryRes.body.errors).toBeUndefined();
+    expect(summaryRes.body.data.launches.attribution).toBe(DATA_ATTRIBUTION);
+    expect(summaryRes.body.data.launches.items).toHaveLength(3);
+    // Summary fields must NOT trigger extra upstream calls
+    expect(mockUpstream.requests).toHaveLength(1);
+
+    mockUpstream.resetRequests();
+
+    const hydratedRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('X-API-Key', VALID_TEST_API_KEY)
+      .send({
+        query: `
+          query {
+            launches(filter: { scope: UPCOMING, limit: 10 }) {
+              items {
+                id
+                provider { id name active country { code name } }
+                pad {
+                  id
+                  location {
+                    id
+                    coordinates { latitude longitude }
+                    utcOffset
+                    pads { id name }
+                  }
+                }
+              }
+            }
+          }
+        `,
+      })
+      .expect(200);
+
+    expect(hydratedRes.body.errors).toBeUndefined();
+    const companyCalls = mockUpstream.requests.filter(
+      (r) => r.endpoint === 'companies',
+    );
+    const locationCalls = mockUpstream.requests.filter(
+      (r) => r.endpoint === 'locations',
+    );
+    // SpaceX appears twice + Rocket Lab once => 2 deduplicated company calls instead of 3!
+    expect(companyCalls).toHaveLength(2);
+    // Vandenberg appears twice + Mahia once => 2 deduplicated location calls instead of 3!
+    expect(locationCalls).toHaveLength(2);
+  });
+
+  it('supports single-entity lookups by slug/id/cosparId, nested resolvers, and mission->launch', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: `
+          query {
+            byCospar: launch(cosparId: "1958-001") {
+              id
+              name
+              result
+            }
+            vehicle(slug: "falcon-9") {
+              id
+              name
+              slug
+              company { id name slug active }
+              launches(filter: { scope: UPCOMING }) {
+                items { id name }
+              }
+            }
+            location(slug: "vandenberg-sfb") {
+              id
+              coordinates { latitude longitude }
+              utcOffset
+              pads { id name }
+            }
+            mission(id: 10075) {
+              id
+              name
+              launch { id name slug }
+              company { id name }
+            }
+            tag(slug: "air-launch") {
+              id
+              text
+              slug
+              launches(filter: { scope: ALL }) {
+                items { id name }
+              }
+            }
+          }
+        `,
+      })
+      .expect(200);
+
+    expect(res.body.errors).toBeUndefined();
+    expect(res.body.data.byCospar).toEqual({
+      id: 6137,
+      name: 'Explorer I',
+      result: 'SUCCESS',
+    });
+    expect(res.body.data.vehicle).toMatchObject({
+      id: 1,
+      name: 'Falcon 9',
+      slug: 'falcon-9',
+      company: { id: 1, name: 'SpaceX', slug: 'spacex', active: true },
+    });
+    expect(res.body.data.vehicle.launches.items).toHaveLength(2);
+    expect(res.body.data.location).toMatchObject({
+      id: 60,
+      coordinates: { latitude: 34.632706, longitude: -120.613393 },
+      utcOffset: -8,
+    });
+    expect(res.body.data.mission).toEqual({
+      id: 10075,
+      name: 'NROL-53',
+      launch: { id: 6338, name: 'NROL-53', slug: 'nrol-53' },
+      company: { id: 79, name: 'TBD' },
+    });
+    expect(res.body.data.tag.launches.items).toEqual([
+      { id: 6339, name: 'USSF-321' },
+    ]);
+  });
+
+  it('returns BAD_USER_INPUT for invalid GraphQL inputs', async () => {
+    const limitRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({ query: '{ launches(filter: { limit: 50 }) { items { id } } }' })
+      .expect(200);
+
+    expect(limitRes.body.errors[0].extensions.code).toBe('BAD_USER_INPUT');
+
+    const conflictRes = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: '{ launch(id: 1, slug: "nrol-53") { id } }',
+      })
+      .expect(200);
+
+    expect(conflictRes.body.errors[0].extensions.code).toBe('BAD_USER_INPUT');
+  });
+});

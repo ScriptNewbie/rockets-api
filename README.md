@@ -1,132 +1,260 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Rockets API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Clean REST (`/v1`) and GraphQL (`/graphql`) abstraction layer over the [RocketLaunch.Live API](https://www.rocketlaunch.live/api), built with NestJS 12, TypeScript, Zod (`StandardSchemaValidationPipe`), OpenAPI (`@nestjs/swagger`), Apollo GraphQL, `@nestjs/resilience`, and Drizzle ORM (`@nestjs/drizzle` + `@libsql/client`).
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+> **Attribution:** Data by RocketLaunch.Live. Every HTTP response sets `X-Data-Attribution: Data by RocketLaunch.Live` and includes `"attribution": "Data by RocketLaunch.Live"` in collection, item, and GraphQL responses.
 
-## Description
+---
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+## Why This Wrapper Exists
 
-## Project setup
+RocketLaunch.Live's raw JSON API has several sharp edges and missing query capabilities that make direct consumption fragile:
 
-```bash
-$ bun install
-```
+| Upstream Quirk / Blind Spot | How Rockets API Solves It |
+| --- | --- |
+| Non-launch endpoints return `200 OK` JSON on missing auth and `404` **HTML** on an invalid key; `/launches` returns `401` | Normalizes all missing/rejected auth failures into proper HTTP `401 Unauthorized` (REST) and `UNAUTHENTICATED` (GraphQL) |
+| `/launches` wraps responses in `{ "response": { ... } }` when `Accept: application/json` is sent, while other endpoints do not; 6 of 7 endpoints send `Content-Type: text/html` for JSON | Transparently unwraps `{ response }` envelopes and parses text bodies regardless of mismatched `Content-Type` headers |
+| `GET /launches?id=<id>` ignores `id` and returns all launches since 1958 | Resolves numeric launch IDs to canonical slugs via a lightweight SQLite index + resumable backfill, then queries live data |
+| `/vehicles`, `/locations`, `/pads`, and `/tags` do not support `?slug=` filtering (even when returning slugs) | Indexes `(entity_type, id <-> slug)` mappings in SQLite and translates slug queries into upstream `?id=` lookups |
+| `vehicles` lacks `slug`; `locations` has a `"latitute"` typo, empty string coords, and missing US state codes; `pads` has duplicate names | Normalizes slugs, fixes `"latitute"`, parses coordinates/UTC offsets/temperatures (F & C)/wind speeds (mph & kph), enriches US state codes, and disambiguates colliding pad slugs |
+| Unauthenticated/invalid upstream parameter errors return `200` with `{ "errors": [...] }` | Rejects invalid parameters up front with strict Zod validation (`400` / `BAD_USER_INPUT`) and surfaces upstream errors consistently |
+| Older YouTube `media` entries omit `media_url` and expose `youtube_vidid` instead | Synthesizes canonical `url` and `platform` (`YOUTUBE`, `X`, `BILIBILI`, `OTHER`) for every media item |
 
-## Compile and run the project
+---
 
-```bash
-# development
-$ bun run start
+## Architecture: Passthrough Auth & Lightweight Identifier Index
 
-# watch mode
-$ bun run start:dev
+- **Zero API key storage:** This service never configures or stores a RocketLaunch.Live API key. Every incoming REST or GraphQL request must provide its own RocketLaunch.Live API key, which is forwarded directly upstream.
+- **No full data mirroring:** Launch schedules, weather, media, descriptions, and entity payloads are always fetched live from RocketLaunch.Live on demand.
+- **Lightweight SQLite index (`@nestjs/drizzle`):** A small local SQLite database (`DATABASE_URL`, default `file:./data/index.sqlite`) stores **only**:
+  1. `entity_slugs`: `(entity_type, entity_id, slug, canonical_name, slug_source)` — passively populated as live responses flow through and lazily synced on slug misses.
+  2. `launch_index`: `(id, slug, cospar_id, sort_timestamp)` — passively indexed from launch queries, with a 1-shot search shortcut for `Mission.launch` and a resumable historical backfill when resolving an uncached numeric launch ID.
+  3. `index_sync_state`: TTL and pagination cursor metadata to prevent redundant upstream scans and deduplicate concurrent syncs.
 
-# production mode
-$ bun run start:prod
-```
+---
 
-## Run tests
+## Quick Start
+
+### 1. Install dependencies
 
 ```bash
-# unit tests
-$ bun run test
-
-# e2e tests
-$ bun run test:e2e
-
-# test coverage
-$ bun run test:cov
+bun install
 ```
 
-## Deployment
+### 2. Configure environment (optional)
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+Copy `.env.example` to `.env` if you want to customize ports, timeouts, or index TTLs:
 
 ```bash
-$ bun install -g @nestjs/mau
-$ mau deploy
+cp .env.example .env
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+Available settings (see [`.env.example`](file:///Users/marcin/Programowanie/rockets-api/.env.example)):
 
-## Observability
+- `PORT` (default `3000`)
+- `UPSTREAM_BASE_URL` (default `https://fdo.rocketlaunch.live/json`)
+- `DATABASE_URL` (default `file:./data/index.sqlite`)
+- `UPSTREAM_TIMEOUT_MS` (default `10000`)
+- `ENTITY_INDEX_TTL_MS` (default `21600000` / 6h)
+- `LAUNCH_UPCOMING_INDEX_TTL_MS` (default `900000` / 15m)
+- `LAUNCH_BACKFILL_TTL_MS` (default `86400000` / 24h)
+- `ENABLE_DOCS` (default `true`)
+- `ENABLE_GRAPHIQL` (default `true`)
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
-
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
-
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
-
-To add it to this project, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+### 3. Run the server
 
 ```bash
-$ npx @nestjs/observe link
+# Development (watch mode)
+bun run start:dev
+
+# Production build & start
+bun run build
+bun run start:prod
 ```
 
-It installs `@nestjs/observe`, wires it into `AppModule` and `main.ts`, and writes the app key and secret into `.env`, which every `nest start` script (`start`, `start:dev`, `start:debug`) then loads. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+Interactive documentation is available once running:
 
-Or do it by hand:
+- **Swagger UI:** `http://localhost:3000/docs`
+- **OpenAPI JSON:** `http://localhost:3000/docs-json`
+- **GraphQL & GraphiQL:** `http://localhost:3000/graphql`
+- **Health check:** `http://localhost:3000/health`
+
+---
+
+## Authentication
+
+Pass your RocketLaunch.Live API key on every request using either header (query-string keys are intentionally unsupported):
+
+```http
+Authorization: Bearer <your_rocketlaunch_live_api_key>
+```
+
+or
+
+```http
+X-API-Key: <your_rocketlaunch_live_api_key>
+```
+
+GraphQL schema introspection (`__schema`, `__type`) and `GET /health` + `/docs` do not require an API key.
+
+---
+
+## REST API (`v1`)
+
+All collection endpoints accept `page` (`>= 1`) and `limit` (`1..25`, upstream cap) and return `{ data, pagination, attribution }`. Single-entity endpoints return `{ data, attribution }`.
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /health` | Service and SQLite index health check (public) |
+| `GET /v1/launches` | Query launches (`scope=upcoming\|past\|all`, `direction`, `afterDate`, `beforeDate`, `modifiedSince`, `cosparId`, `providerId`, `providerSlug`, `vehicleId`, `vehicleSlug`, `locationId`, `locationSlug`, `padId`, `padSlug`, `tagId`, `tagSlug`, `state`, `country`, `search`) |
+| `GET /v1/launches/upcoming` | Shortcut for upcoming launches |
+| `GET /v1/launches/past` | Shortcut for past launches (defaults to reverse chronological order) |
+| `GET /v1/launches/cospar/:cosparId` | Lookup launch by COSPAR ID (e.g., `1958-001`) |
+| `GET /v1/launches/:idOrSlug` | Lookup launch by numeric ID (via index) or canonical slug |
+| `GET /v1/companies` | List launch providers (`name`, `country`, `active=true\|false`) |
+| `GET /v1/companies/:idOrSlug` | Lookup company by ID or slug |
+| `GET /v1/companies/:idOrSlug/vehicles` | List vehicles operated by a company |
+| `GET /v1/companies/:idOrSlug/launches` | List launches for a company |
+| `GET /v1/vehicles` | List vehicles (`name`, `companyId`, `companySlug`) |
+| `GET /v1/vehicles/:idOrSlug` | Lookup vehicle by ID or slug |
+| `GET /v1/vehicles/:idOrSlug/launches` | List launches for a vehicle |
+| `GET /v1/locations` | List launch sites (`name`, `state`, `country`) |
+| `GET /v1/locations/:idOrSlug` | Lookup location by ID or slug |
+| `GET /v1/locations/:idOrSlug/pads` | List pads at a location |
+| `GET /v1/locations/:idOrSlug/launches` | List launches from a location |
+| `GET /v1/pads` | List launch pads (`name`, `state`, `country`, `locationId`, `locationSlug`) |
+| `GET /v1/pads/:idOrSlug` | Lookup pad by ID or slug |
+| `GET /v1/pads/:idOrSlug/launches` | List launches from a pad |
+| `GET /v1/missions` | List payload missions (`name`) |
+| `GET /v1/missions/:id` | Lookup mission by numeric ID |
+| `GET /v1/tags` | List launch category tags (`search`) |
+| `GET /v1/tags/:idOrSlug` | Lookup tag by ID or slug |
+| `GET /v1/tags/:idOrSlug/launches` | List launches with a tag |
+
+### Example REST requests
 
 ```bash
-$ bun install @nestjs/observe
+# Upcoming SpaceX Falcon 9 launches
+curl -H "Authorization: Bearer $RLL_KEY" \
+  "http://localhost:3000/v1/launches?providerSlug=spacex&vehicleSlug=falcon-9&limit=5"
+
+# Lookup a launch by numeric ID (handled seamlessly despite broken upstream ?id=)
+curl -H "X-API-Key: $RLL_KEY" \
+  "http://localhost:3000/v1/launches/6338"
+
+# Lookup a vehicle by slug (handled seamlessly despite missing upstream slug support)
+curl -H "Authorization: Bearer $RLL_KEY" \
+  "http://localhost:3000/v1/vehicles/falcon-9"
 ```
 
-Then follow the [setup guide](https://docs.nestjs.com/observability/sdk) - it takes a single import and an app key.
+---
 
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
+## GraphQL API (`/graphql`)
 
-## Resources
+The code-first GraphQL schema (`src/schema.gql`) exposes unified types with per-request `DataLoader` batching and lazy hydration:
 
-Check out a few resources that may come in handy when working with NestJS:
+- Selecting summary fields (`provider { id name slug }`, `vehicle { id name slug }`, `pad { id name location { id name slug } }`) inside `launches` executes **zero extra upstream calls**.
+- Selecting enriched fields (`provider { active country { code name } }`, `location { coordinates { latitude longitude } utcOffset pads { id name } }`, `mission { launch { ... } }`) automatically batches and deduplicates lookups per request.
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+### Example GraphQL queries
 
-## Support
+```graphql
+query UpcomingLaunches {
+  launches(filter: { scope: UPCOMING, providerSlug: "spacex", limit: 5 }) {
+    attribution
+    pagination {
+      page
+      total
+      hasNextPage
+    }
+    items {
+      id
+      slug
+      name
+      hasLaunched
+      timing {
+        t0
+        sortDate
+      }
+      weather {
+        condition
+        temperatureC
+        windSpeedKph
+      }
+      provider {
+        id
+        name
+        slug
+        active
+        country {
+          code
+          name
+        }
+      }
+      vehicle {
+        id
+        name
+        slug
+      }
+      pad {
+        id
+        fullName
+        location {
+          name
+          coordinates {
+            latitude
+            longitude
+          }
+        }
+      }
+    }
+  }
+}
+```
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+```graphql
+query EntityTraversal {
+  vehicle(slug: "falcon-9") {
+    id
+    name
+    company {
+      name
+      active
+    }
+    launches(filter: { scope: PAST, limit: 3 }) {
+      items {
+        id
+        name
+        result
+      }
+    }
+  }
+  mission(id: 10075) {
+    id
+    name
+    launch {
+      id
+      slug
+      url
+    }
+  }
+}
+```
 
-## Stay in touch
+---
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+## Testing & Verification
 
-## License
+```bash
+# Type-check & build
+bun run build
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+# Lint (oxlint --type-aware)
+bun run lint
+
+# Unit tests (Vitest)
+bun run test
+
+# End-to-end tests (REST + GraphQL against in-process upstream simulator)
+bun run test:e2e
+```
