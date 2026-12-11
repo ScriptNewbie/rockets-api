@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import {
   type HealthIndicatorResult,
   HealthIndicatorService,
@@ -10,6 +10,8 @@ import { IndexRepository } from '../../index-store/index.repository.js';
  */
 @Injectable()
 export class IndexDbHealthIndicator {
+  private readonly logger = new Logger(IndexDbHealthIndicator.name);
+
   constructor(
     private readonly healthIndicatorService: HealthIndicatorService,
     private readonly indexRepository: IndexRepository,
@@ -20,13 +22,16 @@ export class IndexDbHealthIndicator {
     try {
       const ok = await this.indexRepository.ping();
       if (!ok) {
-        return indicator.down({ message: 'Index database ping returned false' });
+        return indicator.down({ message: 'Index database unavailable' });
       }
       return indicator.up();
     } catch (error) {
+      this.logger.error(
+        'Index database health check failed',
+        error instanceof Error ? error.stack : String(error),
+      );
       return indicator.down({
-        message:
-          error instanceof Error ? error.message : 'Index database check failed',
+        message: 'Index database unavailable',
       });
     }
   }

@@ -15,7 +15,10 @@ import {
 } from '@nestjs/resilience';
 import { vi } from 'vitest';
 import { APP_CONFIG_KEY, loadAppConfig } from '../config/app.config.js';
-import { RocketLaunchClient } from './rocket-launch.client.js';
+import {
+  buildUpstreamResiliencePresets,
+  RocketLaunchClient,
+} from './rocket-launch.client.js';
 
 describe('RocketLaunchClient', () => {
   const originalFetch = globalThis.fetch;
@@ -276,20 +279,18 @@ describe('RocketLaunchClient', () => {
             load: [loadAppConfig],
           }),
           ResilienceModule.forRoot({
-            presets: {
-              rocketLaunchLive: {
-                timeout: 120,
-                retry: {
-                  attempts: 2,
-                  backoff: { delay: '5ms', maxDelay: '10ms' },
-                },
-                circuitBreaker: {
-                  failureRateThreshold: 50,
-                  minimumCalls: 4,
-                  openDuration: '1s',
-                },
+            presets: buildUpstreamResiliencePresets({
+              timeout: 120,
+              retry: {
+                attempts: 2,
+                backoff: { delay: '5ms', maxDelay: '10ms' },
               },
-            },
+              circuitBreaker: {
+                failureRateThreshold: 50,
+                minimumCalls: 4,
+                openDuration: '1s',
+              },
+            }),
           }),
         ],
         providers: [RocketLaunchClient],
@@ -356,14 +357,27 @@ describe('RocketLaunchClient', () => {
       }
     });
 
-    it('opens the circuit breaker on repeated 5xx errors', async () => {
+    it('opens the circuit breaker on repeated 5xx errors without affecting other endpoints', async () => {
       const { client, close } = await createResilientClient();
       try {
-        const fetchMock = vi
-          .fn()
-          .mockImplementation(() =>
-            Promise.resolve(new Response('Unavailable', { status: 503 })),
-          );
+        const fetchMock = vi.fn().mockImplementation((url: string) => {
+          if (url.includes('/companies')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  valid_auth: true,
+                  count: 1,
+                  limit: 1,
+                  total: 1,
+                  last_page: 1,
+                  result: [{ id: 1, slug: 'spacex' }],
+                }),
+                { status: 200 },
+              ),
+            );
+          }
+          return Promise.resolve(new Response('Unavailable', { status: 503 }));
+        });
         globalThis.fetch = fetchMock as typeof fetch;
 
         // With attempts: 2, 2 calls produce 4 recorded attempts (meeting minimumCalls: 4).
@@ -379,6 +393,14 @@ describe('RocketLaunchClient', () => {
           client.fetchEntity('launches', {}, 'valid-key'),
         ).rejects.toBeInstanceOf(CircuitOpenError);
         expect(fetchMock).toHaveBeenCalledTimes(callsBeforeOpen);
+
+        // Isolated per-endpoint breaker: /companies still succeeds immediately
+        const companies = await client.fetchEntity<{ id: number }>(
+          'companies',
+          { limit: 1 },
+          'valid-key',
+        );
+        expect(companies.result[0].id).toBe(1);
       } finally {
         await close();
       }

@@ -4,22 +4,31 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { AttributionInterceptor } from './common/attribution.js';
+import { attributionMiddleware } from './common/attribution.js';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
 import { getAppConfig } from './config/app.config.js';
 
 /**
- * Applies global pipes, filters, interceptors, CORS, and OpenAPI docs to a Nest application.
+ * Applies Express trust-proxy settings, global attribution middleware, validation pipes,
+ * exception filters, CORS, and OpenAPI docs to a Nest application.
  * Shared between production bootstrap and E2E test suites.
  */
 export function configureApp(app: INestApplication): void {
+  const configService = app.get(ConfigService);
+  const { enableDocs, trustProxy } = getAppConfig(configService);
+
+  const httpAdapter = app.getHttpAdapter();
+  const instance = httpAdapter.getInstance?.() as
+    | { set?: (setting: string, val: unknown) => void }
+    | undefined;
+  if (typeof instance?.set === 'function') {
+    instance.set('trust proxy', trustProxy);
+  }
+
+  app.use(attributionMiddleware);
   app.enableCors();
   app.useGlobalPipes(new StandardSchemaValidationPipe());
   app.useGlobalFilters(new HttpExceptionFilter());
-  app.useGlobalInterceptors(new AttributionInterceptor());
-
-  const configService = app.get(ConfigService);
-  const { enableDocs } = getAppConfig(configService);
 
   if (enableDocs) {
     const swaggerConfig = new DocumentBuilder()

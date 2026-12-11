@@ -5,38 +5,85 @@ const booleanEnvSchema = z
   .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
   .transform((value) => value === true || value === 'true' || value === '1');
 
-export const appConfigSchema = z.object({
-  port: z.coerce.number().int().min(1).max(65535).default(3000),
-  upstreamBaseUrl: z
-    .url()
-    .default('https://fdo.rocketlaunch.live/json')
-    .transform((url) => url.replace(/\/+$/, '')),
-  databaseUrl: z.string().min(1).default('file:./data/index.sqlite'),
-  upstreamTimeoutMs: z.coerce.number().int().min(100).max(60000).default(10000),
-  entityIndexTtlMs: z.coerce.number().int().min(1000).default(21_600_000),
-  launchUpcomingIndexTtlMs: z.coerce.number().int().min(1000).default(900_000),
-  launchBackfillTtlMs: z.coerce.number().int().min(1000).default(86_400_000),
-  launchBackfillMaxPagesPerRequest: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .default(12),
-  throttleTtlMs: z.coerce.number().int().min(1000).default(60_000),
-  throttleLimit: z.coerce.number().int().min(1).default(120),
-  graphqlMaxDepth: z.coerce.number().int().min(1).max(30).default(6),
-  graphqlMaxAliases: z.coerce.number().int().min(1).max(100).default(15),
-  graphqlMaxComplexity: z.coerce
-    .number()
-    .int()
-    .min(10)
-    .max(5000)
-    .default(150),
-  writeGraphqlSchema: booleanEnvSchema.default(false),
-  enableDocs: booleanEnvSchema.default(true),
-  enableGraphiql: booleanEnvSchema.default(true),
-  nodeEnv: z.string().default('development'),
-});
+const trustProxyEnvSchema = z
+  .union([z.boolean(), z.number(), z.string()])
+  .optional()
+  .transform((value): boolean | number | string => {
+    if (value === undefined) {
+      return false;
+    }
+    if (typeof value === 'boolean' || typeof value === 'number') {
+      return value;
+    }
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === 'false' || trimmed === '0') {
+      return false;
+    }
+    if (trimmed === 'true') {
+      return true;
+    }
+    if (/^\d+$/.test(trimmed)) {
+      return Number.parseInt(trimmed, 10);
+    }
+    return trimmed;
+  });
+
+export const appConfigSchema = z
+  .object({
+    port: z.coerce.number().int().min(1).max(65535).default(3000),
+    upstreamBaseUrl: z
+      .url()
+      .default('https://fdo.rocketlaunch.live/json')
+      .transform((url) => url.replace(/\/+$/, '')),
+    databaseUrl: z.string().min(1).default('file:./data/index.sqlite'),
+    upstreamTimeoutMs: z.coerce
+      .number()
+      .int()
+      .min(100)
+      .max(60000)
+      .default(10000),
+    entityIndexTtlMs: z.coerce.number().int().min(1000).default(21_600_000),
+    launchUpcomingIndexTtlMs: z.coerce
+      .number()
+      .int()
+      .min(1000)
+      .default(900_000),
+    launchBackfillTtlMs: z.coerce.number().int().min(1000).default(86_400_000),
+    launchBackfillMaxPagesPerRequest: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .default(12),
+    throttleTtlMs: z.coerce.number().int().min(1000).default(60_000),
+    throttleLimit: z.coerce.number().int().min(1).default(120),
+    throttleIpLimit: z.coerce.number().int().min(1).optional(),
+    trustProxy: trustProxyEnvSchema,
+    graphqlMaxDepth: z.coerce.number().int().min(1).max(30).default(6),
+    graphqlMaxAliases: z.coerce.number().int().min(1).max(100).default(15),
+    graphqlMaxComplexity: z.coerce
+      .number()
+      .int()
+      .min(10)
+      .max(5000)
+      .default(150),
+    writeGraphqlSchema: booleanEnvSchema.default(false),
+    enableDocs: booleanEnvSchema.optional(),
+    enableGraphiql: booleanEnvSchema.optional(),
+    enableGraphqlIntrospection: booleanEnvSchema.optional(),
+    nodeEnv: z.string().default('development'),
+  })
+  .transform((config) => {
+    const isProduction = config.nodeEnv === 'production';
+    return {
+      ...config,
+      throttleIpLimit: config.throttleIpLimit ?? config.throttleLimit * 2,
+      enableDocs: config.enableDocs ?? !isProduction,
+      enableGraphiql: config.enableGraphiql ?? !isProduction,
+      enableGraphqlIntrospection:
+        config.enableGraphqlIntrospection ?? !isProduction,
+    };
+  });
 
 export type AppConfig = z.infer<typeof appConfigSchema>;
 
@@ -59,12 +106,16 @@ export function loadAppConfig(): { [APP_CONFIG_KEY]: AppConfig } {
       process.env.LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST,
     throttleTtlMs: process.env.THROTTLE_TTL_MS,
     throttleLimit: process.env.THROTTLE_LIMIT,
+    throttleIpLimit: process.env.THROTTLE_IP_LIMIT?.trim() || undefined,
+    trustProxy: process.env.TRUST_PROXY,
     graphqlMaxDepth: process.env.GRAPHQL_MAX_DEPTH,
     graphqlMaxAliases: process.env.GRAPHQL_MAX_ALIASES,
     graphqlMaxComplexity: process.env.GRAPHQL_MAX_COMPLEXITY,
     writeGraphqlSchema: process.env.WRITE_GRAPHQL_SCHEMA,
-    enableDocs: process.env.ENABLE_DOCS,
-    enableGraphiql: process.env.ENABLE_GRAPHIQL,
+    enableDocs: process.env.ENABLE_DOCS?.trim() || undefined,
+    enableGraphiql: process.env.ENABLE_GRAPHIQL?.trim() || undefined,
+    enableGraphqlIntrospection:
+      process.env.ENABLE_GRAPHQL_INTROSPECTION?.trim() || undefined,
     nodeEnv: process.env.NODE_ENV,
   });
 

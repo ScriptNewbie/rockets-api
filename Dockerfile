@@ -19,7 +19,8 @@ FROM node:24-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
-    DATABASE_URL=file:/app/data/index.sqlite
+    DATABASE_URL=file:/app/data/index.sqlite \
+    TRUST_PROXY=1
 
 RUN mkdir -p /app/data && chown -R node:node /app/data
 

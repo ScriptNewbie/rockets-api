@@ -1,6 +1,7 @@
 /**
  * Retryable upstream HTTP failure carrying a numeric HTTP status code for @nestjs/resilience.
- * Non-HttpException 429 and 5xx errors are treated as transient upstream failures.
+ * Used for 5xx (and unexpected non-4xx) responses; HTTP 429 is converted directly into an
+ * HttpException so @nestjs/resilience neither retries it nor opens the circuit breaker.
  */
 export class UpstreamHttpError extends Error {
   constructor(

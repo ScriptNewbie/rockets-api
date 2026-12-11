@@ -1,11 +1,14 @@
-export type UpstreamEndpoint =
-  | 'launches'
-  | 'companies'
-  | 'vehicles'
-  | 'locations'
-  | 'pads'
-  | 'missions'
-  | 'tags';
+export const UPSTREAM_ENDPOINTS = [
+  'launches',
+  'companies',
+  'vehicles',
+  'locations',
+  'pads',
+  'missions',
+  'tags',
+] as const;
+
+export type UpstreamEndpoint = (typeof UPSTREAM_ENDPOINTS)[number];
 
 export interface UpstreamEnvelope<T> {
   errors?: string[];

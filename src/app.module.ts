@@ -1,12 +1,18 @@
-import { Module } from '@nestjs/common';
+import {
+  type MiddlewareConsumer,
+  Module,
+  type NestModule,
+} from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ResilienceModule } from '@nestjs/resilience';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ApiKeyGuard } from './auth/api-key.guard.js';
 import { AppThrottlerGuard } from './auth/app-throttler.guard.js';
+import { GraphQLThrottleMiddleware } from './auth/graphql-throttle.middleware.js';
 import { getAppConfig, loadAppConfig } from './config/app.config.js';
 import { DatabaseModule } from './database/database.module.js';
+import { RocketsGraphQLModule } from './graphql/graphql.module.js';
 import { IndexStoreModule } from './index-store/index-store.module.js';
 import { CompaniesModule } from './modules/companies/companies.module.js';
 import { HealthModule } from './modules/health/health.module.js';
@@ -16,7 +22,7 @@ import { MissionsModule } from './modules/missions/missions.module.js';
 import { PadsModule } from './modules/pads/pads.module.js';
 import { TagsModule } from './modules/tags/tags.module.js';
 import { VehiclesModule } from './modules/vehicles/vehicles.module.js';
-import { RocketsGraphQLModule } from './graphql/graphql.module.js';
+import { buildUpstreamResiliencePresets } from './upstream/rocket-launch.client.js';
 import { UpstreamModule } from './upstream/upstream.module.js';
 
 @Module({
@@ -28,10 +34,17 @@ import { UpstreamModule } from './upstream/upstream.module.js';
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {
-        const { throttleTtlMs, throttleLimit } = getAppConfig(configService);
+        const { throttleTtlMs, throttleLimit, throttleIpLimit } =
+          getAppConfig(configService);
         return {
           throttlers: [
             {
+              name: 'ip',
+              ttl: throttleTtlMs,
+              limit: throttleIpLimit,
+            },
+            {
+              name: 'default',
               ttl: throttleTtlMs,
               limit: throttleLimit,
             },
@@ -44,20 +57,18 @@ import { UpstreamModule } from './upstream/upstream.module.js';
       useFactory: (configService: ConfigService) => {
         const { upstreamTimeoutMs } = getAppConfig(configService);
         return {
-          presets: {
-            rocketLaunchLive: {
-              timeout: upstreamTimeoutMs,
-              retry: {
-                attempts: 2,
-                backoff: { delay: '250ms', maxDelay: '1.5s' },
-              },
-              circuitBreaker: {
-                failureRateThreshold: 50,
-                minimumCalls: 10,
-                openDuration: '30s',
-              },
+          presets: buildUpstreamResiliencePresets({
+            timeout: upstreamTimeoutMs,
+            retry: {
+              attempts: 2,
+              backoff: { delay: '250ms', maxDelay: '1.5s' },
             },
-          },
+            circuitBreaker: {
+              failureRateThreshold: 50,
+              minimumCalls: 10,
+              openDuration: '30s',
+            },
+          }),
         };
       },
     }),
@@ -75,9 +86,11 @@ import { UpstreamModule } from './upstream/upstream.module.js';
     RocketsGraphQLModule,
   ],
   providers: [
+    AppThrottlerGuard,
+    GraphQLThrottleMiddleware,
     {
       provide: APP_GUARD,
-      useClass: AppThrottlerGuard,
+      useExisting: AppThrottlerGuard,
     },
     {
       provide: APP_GUARD,
@@ -85,4 +98,8 @@ import { UpstreamModule } from './upstream/upstream.module.js';
     },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(GraphQLThrottleMiddleware).forRoutes('graphql');
+  }
+}

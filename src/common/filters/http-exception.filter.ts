@@ -14,7 +14,7 @@ const STATUS_TO_CODE: Record<number, string> = {
   [HttpStatus.FORBIDDEN]: 'FORBIDDEN',
   [HttpStatus.NOT_FOUND]: 'NOT_FOUND',
   [HttpStatus.UNPROCESSABLE_ENTITY]: 'VALIDATION_ERROR',
-  [HttpStatus.TOO_MANY_REQUESTS]: 'UPSTREAM_RATE_LIMITED',
+  [HttpStatus.TOO_MANY_REQUESTS]: 'RATE_LIMITED',
   [HttpStatus.BAD_GATEWAY]: 'UPSTREAM_ERROR',
   [HttpStatus.SERVICE_UNAVAILABLE]: 'SERVICE_UNAVAILABLE',
   [HttpStatus.GATEWAY_TIMEOUT]: 'TIMEOUT',
@@ -61,6 +61,18 @@ export class HttpExceptionFilter implements ExceptionFilter {
       error = STATUS_TO_LABEL[statusCode] ?? 'Error';
 
       const body = exception.getResponse();
+      if (
+        statusCode === HttpStatus.SERVICE_UNAVAILABLE &&
+        body &&
+        typeof body === 'object' &&
+        'status' in body &&
+        'details' in body &&
+        ('info' in body || 'error' in body)
+      ) {
+        response.status(statusCode).json(body);
+        return;
+      }
+
       if (typeof body === 'string') {
         message = body;
       } else if (body && typeof body === 'object') {
@@ -76,6 +88,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
           Array.isArray(record.message)
         ) {
           message = record.message as string | string[];
+        }
+        if (
+          typeof record.retryAfter === 'number' &&
+          Number.isFinite(record.retryAfter) &&
+          !response.headersSent &&
+          (typeof response.getHeader !== 'function' ||
+            !response.getHeader('Retry-After'))
+        ) {
+          response.setHeader('Retry-After', String(record.retryAfter));
         }
       }
     } else if (exception instanceof Error) {

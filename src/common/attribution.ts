@@ -1,42 +1,19 @@
-import {
-  CallHandler,
-  ExecutionContext,
-  Injectable,
-  NestInterceptor,
-} from '@nestjs/common';
-import { GqlExecutionContext, type GqlContextType } from '@nestjs/graphql';
-import type { Response } from 'express';
-import type { Observable } from 'rxjs';
+import type { NextFunction, Request, Response } from 'express';
 
 export const DATA_ATTRIBUTION = 'Data by RocketLaunch.Live';
 export const ATTRIBUTION_HEADER = 'X-Data-Attribution';
 
 /**
- * Adds the RocketLaunch.Live data attribution header to every HTTP and GraphQL response.
+ * Express middleware adding the RocketLaunch.Live data attribution header
+ * to every HTTP and GraphQL response, including error and 404 responses.
  */
-@Injectable()
-export class AttributionInterceptor implements NestInterceptor {
-  intercept(
-    context: ExecutionContext,
-    next: CallHandler,
-  ): Observable<unknown> {
-    let response: Response | undefined;
-    if (context.getType() === 'http') {
-      response = context.switchToHttp().getResponse<Response>();
-    } else if (context.getType<GqlContextType>() === 'graphql') {
-      response = GqlExecutionContext.create(context).getContext<{
-        res?: Response;
-      }>()?.res;
-    }
-
-    if (
-      response &&
-      typeof response.setHeader === 'function' &&
-      !response.headersSent
-    ) {
-      response.setHeader(ATTRIBUTION_HEADER, DATA_ATTRIBUTION);
-    }
-
-    return next.handle();
+export function attributionMiddleware(
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  if (typeof res.setHeader === 'function' && !res.headersSent) {
+    res.setHeader(ATTRIBUTION_HEADER, DATA_ATTRIBUTION);
   }
+  next();
 }

@@ -1,8 +1,16 @@
 import { createHash } from 'node:crypto';
-import type { ExecutionContext } from '@nestjs/common';
-import { Injectable } from '@nestjs/common';
+import {
+  type ExecutionContext,
+  HttpException,
+  HttpStatus,
+  Injectable,
+} from '@nestjs/common';
 import { GqlExecutionContext, type GqlContextType } from '@nestjs/graphql';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import {
+  ThrottlerGuard,
+  type ThrottlerLimitDetail,
+  type ThrottlerRequest,
+} from '@nestjs/throttler';
 import { extractApiKeyFromHeaders, type HeaderMap } from './api-key.util.js';
 
 const GRAPHQL_THROTTLE_PROMISE = Symbol('graphqlThrottlePromise');
@@ -15,8 +23,8 @@ interface ThrottledRequest {
 }
 
 /**
- * Rate-limits callers across both HTTP and GraphQL endpoints using a SHA-256 hash
- * of the passthrough API key (or normalized client IP before authentication).
+ * Rate-limits callers across both HTTP and GraphQL endpoints with dual buckets:
+ * an IP aggregate limit ('ip') and a per-API-key limit ('default', falling back to IP before auth).
  * GraphQL requests share one check per HTTP request so @ResolveField() calls never double-count.
  */
 @Injectable()
@@ -40,6 +48,102 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     return super.canActivate(context);
   }
 
+  /**
+   * Executes throttling at the Express middleware layer (used for /graphql prior to Apollo
+   * parsing, validation, and introspection) and marks the request so resolver guards do not double-count.
+   */
+  async checkHttpRequest(
+    req: Record<string, unknown>,
+    res: Record<string, unknown>,
+  ): Promise<{ allowed: true } | { allowed: false; retryAfter: number }> {
+    if (!this.throttlers) {
+      await this.onModuleInit();
+    }
+
+    const typedReq = req as ThrottledRequest;
+    for (const namedThrottler of this.throttlers) {
+      const throttlerName = namedThrottler.name ?? 'default';
+      const limit =
+        typeof namedThrottler.limit === 'number'
+          ? namedThrottler.limit
+          : Number(namedThrottler.limit);
+      const ttl =
+        typeof namedThrottler.ttl === 'number'
+          ? namedThrottler.ttl
+          : Number(namedThrottler.ttl);
+      const blockDuration =
+        typeof namedThrottler.blockDuration === 'number'
+          ? namedThrottler.blockDuration
+          : ttl;
+
+      const tracker =
+        throttlerName === 'ip'
+          ? await this.getIpTracker(req)
+          : await this.getTracker(req);
+      const key = this.hashTrackerKey(throttlerName, tracker);
+      const { totalHits, timeToExpire, isBlocked, timeToBlockExpire } =
+        await this.storageService.increment(
+          key,
+          ttl,
+          limit,
+          blockDuration,
+          throttlerName,
+        );
+
+      const suffix = throttlerName === 'default' ? '' : `-${throttlerName}`;
+      const setHeaders =
+        namedThrottler.setHeaders ?? this.commonOptions?.setHeaders ?? true;
+
+      if (isBlocked) {
+        if (setHeaders) {
+          this.setResponseHeader(res, 'Retry-After', timeToBlockExpire);
+          if (suffix) {
+            this.setResponseHeader(
+              res,
+              `Retry-After${suffix}`,
+              timeToBlockExpire,
+            );
+          }
+        }
+        return { allowed: false, retryAfter: timeToBlockExpire };
+      }
+
+      if (setHeaders) {
+        this.setResponseHeader(
+          res,
+          `${this.headerPrefix}-Limit${suffix}`,
+          limit,
+        );
+        this.setResponseHeader(
+          res,
+          `${this.headerPrefix}-Remaining${suffix}`,
+          Math.max(0, limit - totalHits),
+        );
+        this.setResponseHeader(
+          res,
+          `${this.headerPrefix}-Reset${suffix}`,
+          timeToExpire,
+        );
+      }
+    }
+
+    typedReq[GRAPHQL_THROTTLE_PROMISE] = Promise.resolve(true);
+    return { allowed: true };
+  }
+
+  protected override handleRequest(
+    requestProps: ThrottlerRequest,
+  ): Promise<boolean> {
+    const trackerFn =
+      requestProps.throttler.name === 'ip'
+        ? (req: Record<string, unknown>) => this.getIpTracker(req)
+        : (req: Record<string, unknown>) => this.getTracker(req);
+    return super.handleRequest({
+      ...requestProps,
+      getTracker: trackerFn,
+    });
+  }
+
   protected override getRequestResponse(context: ExecutionContext): {
     req: Record<string, unknown>;
     res: Record<string, unknown>;
@@ -58,16 +162,8 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     return super.getRequestResponse(context);
   }
 
-  protected override async getTracker(
-    req: Record<string, unknown>,
-  ): Promise<string> {
+  protected async getIpTracker(req: Record<string, unknown>): Promise<string> {
     const typedReq = req as ThrottledRequest;
-    const apiKey = extractApiKeyFromHeaders(typedReq.headers ?? {});
-    if (apiKey) {
-      const digest = createHash('sha256').update(apiKey).digest('hex');
-      return `key:${digest}`;
-    }
-
     const fallbackIp =
       typeof typedReq.ip === 'string' && typedReq.ip
         ? typedReq.ip
@@ -79,12 +175,47 @@ export class AppThrottlerGuard extends ThrottlerGuard {
     return `ip:${normalizedIp}`;
   }
 
+  protected override async getTracker(
+    req: Record<string, unknown>,
+  ): Promise<string> {
+    const typedReq = req as ThrottledRequest;
+    const apiKey = extractApiKeyFromHeaders(typedReq.headers ?? {});
+    if (apiKey) {
+      const digest = createHash('sha256').update(apiKey).digest('hex');
+      return `key:${digest}`;
+    }
+
+    return this.getIpTracker(req);
+  }
+
   protected override generateKey(
     _context: ExecutionContext,
     suffix: string,
     name: string,
   ): string {
-    return createHash('sha256').update(`${name}:${suffix}`).digest('hex');
+    return this.hashTrackerKey(name, suffix);
+  }
+
+  protected override async throwThrottlingException(
+    context: ExecutionContext,
+    throttlerLimitDetail: ThrottlerLimitDetail,
+  ): Promise<never> {
+    const { res } = this.getRequestResponse(context);
+    this.setResponseHeader(
+      res,
+      'Retry-After',
+      throttlerLimitDetail.timeToBlockExpire,
+    );
+    throw new HttpException(
+      {
+        statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        code: 'RATE_LIMITED',
+        error: 'Too Many Requests',
+        message: 'Rate limit exceeded. Please retry later.',
+        retryAfter: throttlerLimitDetail.timeToBlockExpire,
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
   }
 
   protected override setResponseHeader(
@@ -96,5 +227,9 @@ export class AppThrottlerGuard extends ThrottlerGuard {
       return;
     }
     super.setResponseHeader(res, name, value);
+  }
+
+  private hashTrackerKey(name: string, tracker: string): string {
+    return createHash('sha256').update(`${name}:${tracker}`).digest('hex');
   }
 }

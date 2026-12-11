@@ -12,28 +12,67 @@ import {
   ResilienceError,
   ResilienceService,
   type ResiliencePolicy,
+  type ResiliencePreset,
 } from '@nestjs/resilience';
 import { getAppConfig } from '../config/app.config.js';
 import { UpstreamHttpError } from './upstream.errors.js';
-import type { UpstreamEndpoint, UpstreamEnvelope } from './upstream.types.js';
+import {
+  UPSTREAM_ENDPOINTS,
+  type UpstreamEndpoint,
+  type UpstreamEnvelope,
+} from './upstream.types.js';
 
 export type UpstreamQueryParams = Record<string, string | number | undefined>;
 
 /**
+ * Returns the per-endpoint @nestjs/resilience preset name.
+ */
+export function getUpstreamPresetName(endpoint: UpstreamEndpoint): string {
+  return `rocketLaunchLive:${endpoint}`;
+}
+
+/**
+ * Clones a base resilience preset across every RocketLaunch.Live upstream endpoint
+ * so each endpoint has an isolated circuit breaker.
+ */
+export function buildUpstreamResiliencePresets(
+  preset: ResiliencePreset,
+): Record<string, ResiliencePreset> {
+  const presets: Record<string, ResiliencePreset> = {};
+  for (const endpoint of UPSTREAM_ENDPOINTS) {
+    presets[getUpstreamPresetName(endpoint)] = {
+      ...preset,
+      ...(typeof preset.retry === 'object'
+        ? { retry: { ...preset.retry } }
+        : {}),
+      ...(typeof preset.circuitBreaker === 'object'
+        ? { circuitBreaker: { ...preset.circuitBreaker } }
+        : {}),
+    };
+  }
+  return presets;
+}
+
+/**
  * HTTP client for RocketLaunch.Live that isolates upstream auth quirks,
- * incorrect text/html content-types, soft error arrays, and resilience policies.
+ * incorrect text/html content-types, soft error arrays, and per-endpoint resilience policies.
  */
 @Injectable()
 export class RocketLaunchClient {
   private readonly baseUrl: string;
-  private readonly policy: ResiliencePolicy;
+  private readonly policies = new Map<UpstreamEndpoint, ResiliencePolicy>();
 
   constructor(
     configService: ConfigService,
     resilienceService: ResilienceService,
   ) {
     this.baseUrl = getAppConfig(configService).upstreamBaseUrl;
-    this.policy = resilienceService.preset('rocketLaunchLive');
+    for (const endpoint of UPSTREAM_ENDPOINTS) {
+      this.policies.set(
+        endpoint,
+        resilienceService.preset(getUpstreamPresetName(endpoint)),
+      );
+    }
   }
 
   /**
@@ -45,9 +84,10 @@ export class RocketLaunchClient {
     apiKey: string,
   ): Promise<UpstreamEnvelope<T>> {
     const url = this.buildUrl(endpoint, params);
+    const policy = this.policies.get(endpoint)!;
 
     try {
-      return await this.policy.execute(
+      return await policy.execute(
         ({ signal }) => this.performRequest<T>(url, endpoint, apiKey, signal),
         { source: `RocketLaunchClient.${endpoint}` },
       );
