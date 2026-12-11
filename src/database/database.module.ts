@@ -44,28 +44,40 @@ CREATE TABLE IF NOT EXISTS index_sync_state (
 );
 `;
 
-function ensureFileDirectory(databaseUrl: string): void {
+function isFileBackedDatabase(databaseUrl?: string): boolean {
   if (
+    !databaseUrl ||
     !databaseUrl.startsWith('file:') ||
     databaseUrl === 'file::memory:' ||
     databaseUrl.startsWith('file::memory:')
   ) {
+    return false;
+  }
+
+  const rawPath = databaseUrl.slice('file:'.length).split('?')[0];
+  return Boolean(rawPath && rawPath !== ':memory:');
+}
+
+function ensureFileDirectory(databaseUrl: string): void {
+  if (!isFileBackedDatabase(databaseUrl)) {
     return;
   }
 
   const rawPath = databaseUrl.slice('file:'.length).split('?')[0];
-  if (!rawPath || rawPath === ':memory:') {
-    return;
-  }
-
   mkdirSync(dirname(rawPath), { recursive: true });
 }
 
 /**
  * Ensures all lightweight identifier index tables and indexes exist in SQLite.
  */
-export async function initializeIndexSchema(client: Client): Promise<void> {
+export async function initializeIndexSchema(
+  client: Client,
+  databaseUrl?: string,
+): Promise<void> {
   await client.execute('PRAGMA busy_timeout = 5000');
+  if (isFileBackedDatabase(databaseUrl)) {
+    await client.execute('PRAGMA journal_mode = WAL');
+  }
   await client.executeMultiple(INDEX_DDL);
 }
 
@@ -81,7 +93,7 @@ export async function initializeIndexSchema(client: Client): Promise<void> {
         const { databaseUrl } = getAppConfig(configService);
         ensureFileDirectory(databaseUrl);
         const client = createClient({ url: databaseUrl });
-        await initializeIndexSchema(client);
+        await initializeIndexSchema(client, databaseUrl);
         return {
           db: drizzle(client, { schema }),
         };

@@ -113,14 +113,14 @@ class GraphQLLoadersModule {}
         configService: ConfigService,
         dataLoaderFactory: DataLoaderFactory,
       ): ApolloDriverConfig => {
-        const { enableGraphiql } = getAppConfig(configService);
-        const isTest =
-          process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
+        const { enableGraphiql, nodeEnv } = getAppConfig(configService);
+        const shouldWriteSchema =
+          nodeEnv === 'development' && !process.env.VITEST;
 
         return {
-          autoSchemaFile: isTest
-            ? true
-            : join(process.cwd(), 'src/schema.gql'),
+          autoSchemaFile: shouldWriteSchema
+            ? join(process.cwd(), 'src/schema.gql')
+            : true,
           sortSchema: true,
           graphiql: enableGraphiql
             ? {

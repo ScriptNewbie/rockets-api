@@ -243,6 +243,32 @@ query EntityTraversal {
 
 ---
 
+## Deploy on Coolify
+
+This repository includes a multi-stage [Dockerfile](file:///Users/marcin/Programowanie/rockets-api/Dockerfile) and [.dockerignore](file:///Users/marcin/Programowanie/rockets-api/.dockerignore) ready for Coolify deployment.
+
+1. **Application / Build Settings**
+   - **Build Pack:** `Dockerfile`
+   - **Port Exposes:** `3000` (the server binds to `0.0.0.0:$PORT`)
+2. **Persistent Storage (Recommended)**
+   - Add a **Volume Mount** (Docker named volume — leave **Source Path** empty in Coolify) with **Destination Path:** `/app/data`.
+   - Mount the `/app/data` **directory** (not a single file) so SQLite WAL sidecar files (`index.sqlite-wal`, `index.sqlite-shm`) are persisted cleanly alongside `index.sqlite`.
+   - If you use a host bind mount instead of a named volume, ensure the host directory is writable by UID/GID `1000` (`node` user in `node:24-slim`), e.g. `chown -R 1000:1000 /path/on/host`.
+   - Because the SQLite database only caches `id <-> slug` mappings and sync cursors, deleting or resetting the volume loses zero data—the index simply warms back up on subsequent requests.
+3. **Healthcheck**
+   - The `Dockerfile` includes a built-in `HEALTHCHECK` calling `GET /health` on `127.0.0.1:${PORT}` every 30s. If you configure Coolify's UI healthcheck, set **Path:** `/health` and **Port:** `3000`.
+4. **Environment Variables**
+   - Defaults baked into the image work out of the box:
+     - `NODE_ENV=production`
+     - `PORT=3000`
+     - `DATABASE_URL=file:/app/data/index.sqlite`
+   - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`.
+   - **Do not configure an upstream API key env var**—consumers pass their own RocketLaunch.Live API key per request via `Authorization: Bearer` or `X-API-Key`.
+5. **Replicas / Scaling**
+   - Keep **1 replica** while using local SQLite (`file:/app/data/index.sqlite`), since SQLite is single-writer per file.
+
+---
+
 ## Testing & Verification
 
 ```bash

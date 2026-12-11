@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+dist
+build
+coverage
+data
+*.sqlite
+*.sqlite-*
+*.db
+*.log
+*.tsbuildinfo
+.DS_Store
+test
+*.md
