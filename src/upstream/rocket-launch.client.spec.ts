@@ -75,6 +75,51 @@ describe('RocketLaunchClient', () => {
     );
   });
 
+  it('unwraps nested { response: ... } envelopes returned by /launches when Accept: application/json is sent', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          response: {
+            valid_auth: true,
+            count: 1,
+            limit: 1,
+            total: 113,
+            last_page: 113,
+            result: [{ id: 6338, name: 'NROL-53', slug: 'nrol-53' }],
+          },
+        }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        },
+      ),
+    ) as typeof fetch;
+
+    const client = createClient();
+    const res = await client.fetchEntity<{ id: number; slug: string }>(
+      'launches',
+      { limit: 1 },
+      'caller-api-key',
+    );
+    expect(res.total).toBe(113);
+    expect(res.result[0]).toEqual({ id: 6338, name: 'NROL-53', slug: 'nrol-53' });
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          response: {
+            errors: ['Invalid parameter: bogus'],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    ) as typeof fetch;
+
+    await expect(
+      client.fetchEntity('launches', { bogus: 1 }, 'caller-api-key'),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('maps HTTP 401 to UnauthorizedException', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(
       new Response('Unauthorized', { status: 401 }),

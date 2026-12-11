@@ -150,7 +150,8 @@ export class RocketLaunchClient {
       }
 
       const parsed404 = this.tryParseJson(bodyText);
-      if (parsed404 && this.hasAuthError(parsed404)) {
+      const envelope404 = parsed404 ? this.unwrapEnvelope(parsed404) : null;
+      if (envelope404 && this.hasAuthError(envelope404)) {
         throw new UnauthorizedException(
           'Upstream rejected the RocketLaunch.Live API key.',
         );
@@ -170,7 +171,7 @@ export class RocketLaunchClient {
 
     // Parse body as text regardless of upstream Content-Type (many endpoints send text/html for valid JSON).
     const parsed = this.tryParseJson(bodyText);
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed) {
       throw new BadGatewayException({
         statusCode: HttpStatus.BAD_GATEWAY,
         code: 'UPSTREAM_INVALID_RESPONSE',
@@ -178,9 +179,10 @@ export class RocketLaunchClient {
       });
     }
 
-    const envelope = parsed as Partial<UpstreamEnvelope<T>>;
+    const unwrapped = this.unwrapEnvelope(parsed);
+    const envelope = unwrapped as Partial<UpstreamEnvelope<T>>;
 
-    if (this.hasAuthError(envelope) || envelope.valid_auth === false) {
+    if (this.hasAuthError(unwrapped) || envelope.valid_auth === false) {
       throw new UnauthorizedException(
         'Valid RocketLaunch.Live API key is required.',
       );
@@ -229,6 +231,16 @@ export class RocketLaunchClient {
       last_page: lastPage,
       result: envelope.result,
     };
+  }
+
+  private unwrapEnvelope(
+    parsed: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const nested = parsed.response;
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      return nested as Record<string, unknown>;
+    }
+    return parsed;
   }
 
   private tryParseJson(rawText: string): Record<string, unknown> | null {
