@@ -581,6 +581,12 @@ export class EntityIndexService {
     const sinceMs = hasPendingRefresh
       ? currentRefresh.lastSyncedAt
       : (currentBackfill?.lastSyncedAt ?? fallbackSinceMs);
+    // A refresh can span several requests (hours apart under low traffic). The next
+    // modified_since watermark must be when this run *started*, or launches modified
+    // mid-run on already-scanned pages would never be picked up.
+    const runStartedAt = hasPendingRefresh
+      ? (currentRefresh.startedAt ?? Date.now())
+      : Date.now();
     const modifiedSince = new Date(sinceMs).toISOString();
     const startPage = hasPendingRefresh
       ? Math.max(1, currentRefresh.nextPage)
@@ -609,12 +615,13 @@ export class EntityIndexService {
       nextPage: highestPageFetched + 1,
       totalPages: nextTotalPages,
       complete,
+      startedAt: runStartedAt,
     });
 
     if (complete) {
       await this.repository.upsertSyncState({
         scope: 'launch_backfill',
-        lastSyncedAt: Date.now(),
+        lastSyncedAt: runStartedAt,
         nextPage: currentBackfill?.nextPage ?? 1,
         totalPages: currentBackfill?.totalPages ?? null,
         complete: true,
@@ -632,6 +639,10 @@ export class EntityIndexService {
     }
 
     const startPage = Math.max(1, current?.nextPage ?? 1);
+    // Legacy in-progress rows have no startedAt; their last batch time is the best available bound.
+    const runStartedAt = current
+      ? (current.startedAt ?? current.lastSyncedAt)
+      : Date.now();
     const { launchesToRecord, nextTotalPages, highestPageFetched } =
       await this.fetchPaginatedLaunchesBatch(
         {
@@ -649,10 +660,13 @@ export class EntityIndexService {
     const complete = highestPageFetched >= nextTotalPages;
     await this.repository.upsertSyncState({
       scope: 'launch_backfill',
-      lastSyncedAt: Date.now(),
+      // Once complete, lastSyncedAt becomes the modified_since watermark for refreshes,
+      // so it must be the run's start time, not the time the last page arrived.
+      lastSyncedAt: complete ? runStartedAt : Date.now(),
       nextPage: highestPageFetched + 1,
       totalPages: nextTotalPages,
       complete,
+      startedAt: runStartedAt,
     });
   }
 

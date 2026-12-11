@@ -51,6 +51,7 @@ describe('EntityIndexService', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     client.close();
   });
 
@@ -351,6 +352,62 @@ describe('EntityIndexService', () => {
     });
   });
 
+  it('uses the backfill run start (not finish) time as the modified_since watermark', async () => {
+    const configService = (
+      service as unknown as { configService: ConfigService }
+    ).configService;
+    configService.getOrThrow<{ launchBackfillMaxPagesPerRequest: number }>(
+      APP_CONFIG_KEY,
+    ).launchBackfillMaxPagesPerRequest = 4;
+
+    fetchEntityMock.mockImplementation(
+      async (_endpoint: string, query: Record<string, unknown>) => {
+        if (!('after_date' in query)) {
+          return { count: 0, limit: 25, last_page: 1, total: 0, result: [] };
+        }
+        const page = Number(query.page ?? 1);
+        return {
+          count: 1,
+          limit: 25,
+          last_page: 8,
+          total: 200,
+          result: [
+            {
+              id: 5000 + page,
+              name: `Launch ${page}`,
+              slug: `launch-${page}`,
+              sort_date: '1700000000',
+              provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+              vehicle: { id: 1, name: 'Falcon 9', slug: 'falcon-9' },
+              pad: {
+                id: 1,
+                name: 'SLC-40',
+                location: { id: 1, name: 'Cape Canaveral', slug: 'cape-canaveral' },
+              },
+              tags: [],
+            },
+          ],
+        };
+      },
+    );
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const backfillStartedAt = Date.parse('2026-12-01T10:00:00Z');
+    vi.setSystemTime(backfillStartedAt);
+    await expect(service.resolveLaunchSlugById(999_999, 'k')).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+
+    vi.setSystemTime(backfillStartedAt + 3 * 60 * 60 * 1000);
+    await expect(service.resolveLaunchSlugById(999_999, 'k')).resolves.toBeNull();
+
+    const state = await repository.getSyncState('launch_backfill');
+    expect(state).toMatchObject({
+      complete: true,
+      lastSyncedAt: backfillStartedAt,
+    });
+  });
+
   it('resumes multi-page modified_since refresh across requests without advancing backfill watermark prematurely', async () => {
     const configService = (
       service as unknown as { configService: ConfigService }
@@ -362,6 +419,10 @@ describe('EntityIndexService', () => {
       launchBackfillMaxPagesPerRequest: number;
     }>(APP_CONFIG_KEY);
     appConfig.launchBackfillMaxPagesPerRequest = 2;
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const refreshStartedAt = Date.parse('2026-12-01T10:00:00Z');
+    vi.setSystemTime(refreshStartedAt);
 
     const expiredTimestamp = Date.now() - 120_000;
     const expectedModifiedSince = new Date(expiredTimestamp).toISOString();
@@ -433,6 +494,15 @@ describe('EntityIndexService', () => {
       complete: false,
     });
 
+    // The refresh resumes hours later; launches modified in between must be re-scanned next time.
+    vi.setSystemTime(refreshStartedAt + 3 * 60 * 60 * 1000);
+    await repository.upsertSyncState({
+      scope: 'launch_upcoming',
+      lastSyncedAt: Date.now(),
+      nextPage: 2,
+      totalPages: 1,
+      complete: true,
+    });
     const slug = await service.resolveLaunchSlugById(8888, 'k');
     expect(slug).toBe('modified-launch-8888');
     expect(fetchEntityMock).toHaveBeenLastCalledWith(
@@ -452,7 +522,8 @@ describe('EntityIndexService', () => {
     });
 
     const backfillEnd = await repository.getSyncState('launch_backfill');
-    expect(backfillEnd!.lastSyncedAt).toBeGreaterThan(expiredTimestamp);
+    expect(backfillEnd!.lastSyncedAt).toBe(refreshStartedAt);
+    vi.useRealTimers();
     expect(backfillEnd).toMatchObject({
       nextPage: 5,
       totalPages: 4,

@@ -187,6 +187,7 @@ describe('IndexRepository', () => {
       nextPage: 4,
       totalPages: 206,
       complete: false,
+      startedAt: null,
     });
 
     expect(await repository.getSyncState('launch_backfill')).toEqual({
@@ -195,8 +196,36 @@ describe('IndexRepository', () => {
       nextPage: 4,
       totalPages: 206,
       complete: false,
+      startedAt: null,
     });
 
     expect(await repository.ping()).toBe(true);
+  });
+
+  it('adds started_at to an index_sync_state table created by an older schema', async () => {
+    const legacy = createClient({ url: ':memory:' });
+    try {
+      await legacy.execute(`CREATE TABLE index_sync_state (
+        scope TEXT PRIMARY KEY,
+        last_synced_at INTEGER NOT NULL,
+        next_page INTEGER NOT NULL DEFAULT 1,
+        total_pages INTEGER,
+        complete INTEGER NOT NULL DEFAULT 0
+      )`);
+      await legacy.execute(
+        "INSERT INTO index_sync_state (scope, last_synced_at) VALUES ('launch_backfill', 42)",
+      );
+
+      await initializeIndexSchema(legacy);
+      await initializeIndexSchema(legacy);
+
+      const legacyRepo = new IndexRepository(drizzle(legacy, { schema }));
+      expect(await legacyRepo.getSyncState('launch_backfill')).toMatchObject({
+        lastSyncedAt: 42,
+        startedAt: null,
+      });
+    } finally {
+      legacy.close();
+    }
   });
 });

@@ -40,9 +40,19 @@ CREATE TABLE IF NOT EXISTS index_sync_state (
   last_synced_at INTEGER NOT NULL,
   next_page INTEGER NOT NULL DEFAULT 1,
   total_pages INTEGER,
-  complete INTEGER NOT NULL DEFAULT 0
+  complete INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER
 );
 `;
+
+/**
+ * Columns added after the initial schema shipped; applied idempotently to existing databases.
+ */
+const ADDED_COLUMNS: ReadonlyArray<{
+  table: string;
+  column: string;
+  definition: string;
+}> = [{ table: 'index_sync_state', column: 'started_at', definition: 'INTEGER' }];
 
 function isFileBackedDatabase(databaseUrl?: string): boolean {
   if (
@@ -79,6 +89,15 @@ export async function initializeIndexSchema(
     await client.execute('PRAGMA journal_mode = WAL');
   }
   await client.executeMultiple(INDEX_DDL);
+
+  for (const { table, column, definition } of ADDED_COLUMNS) {
+    const info = await client.execute(`PRAGMA table_info(${table})`);
+    if (!info.rows.some((row) => row.name === column)) {
+      await client.execute(
+        `ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`,
+      );
+    }
+  }
 }
 
 /**

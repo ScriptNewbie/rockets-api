@@ -35,6 +35,7 @@ export interface SyncStateUpsert {
   nextPage: number;
   totalPages: number | null;
   complete: boolean;
+  startedAt?: number | null;
 }
 
 /**
@@ -369,6 +370,7 @@ export class IndexRepository {
     nextPage: number;
     totalPages: number | null;
     complete: boolean;
+    startedAt: number | null;
   } | null> {
     const [row]: IndexSyncStateRow[] = await this.db
       .select()
@@ -386,6 +388,7 @@ export class IndexRepository {
       nextPage: row.nextPage,
       totalPages: row.totalPages ?? null,
       complete: row.complete === 1,
+      startedAt: row.startedAt ?? null,
     };
   }
 
@@ -399,6 +402,7 @@ export class IndexRepository {
           nextPage: state.nextPage,
           totalPages: state.totalPages,
           complete: state.complete ? 1 : 0,
+          startedAt: state.startedAt ?? null,
         })
         .onConflictDoUpdate({
           target: indexSyncState.scope,
@@ -407,6 +411,7 @@ export class IndexRepository {
             nextPage: state.nextPage,
             totalPages: state.totalPages,
             complete: state.complete ? 1 : 0,
+            startedAt: state.startedAt ?? null,
           },
         }),
     );

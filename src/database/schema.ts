@@ -56,6 +56,8 @@ export const indexSyncState = sqliteTable('index_sync_state', {
   nextPage: integer('next_page').notNull().default(1),
   totalPages: integer('total_pages'),
   complete: integer('complete').notNull().default(0),
+  /** When the current multi-request run began; used as the modified_since watermark once it completes. */
+  startedAt: integer('started_at'),
 });
 
 export type EntitySlugRow = typeof entitySlugs.$inferSelect;
