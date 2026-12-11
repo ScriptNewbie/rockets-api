@@ -43,7 +43,18 @@ export interface SyncStateUpsert {
  */
 @Injectable()
 export class IndexRepository {
+  private writeQueue: Promise<void> = Promise.resolve();
+
   constructor(@InjectDrizzle() private readonly db: DrizzleDb) {}
+
+  private runSerializedWrite<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.writeQueue.then(work, work);
+    this.writeQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   async findEntityIdBySlug(
     entityType: IndexedEntityType,
@@ -148,95 +159,102 @@ export class IndexRepository {
       return;
     }
 
-    await this.db.transaction(async (tx) => {
-      for (const entry of deduped.values()) {
-        const [currentById] = await tx
-          .select()
-          .from(entitySlugs)
-          .where(
-            and(
-              eq(entitySlugs.entityType, entry.entityType),
-              eq(entitySlugs.entityId, entry.entityId),
-            ),
-          )
-          .limit(1);
+    return this.runSerializedWrite(() =>
+      this.db.transaction(async (tx) => {
+        for (const entry of deduped.values()) {
+          const [currentById] = await tx
+            .select()
+            .from(entitySlugs)
+            .where(
+              and(
+                eq(entitySlugs.entityType, entry.entityType),
+                eq(entitySlugs.entityId, entry.entityId),
+              ),
+            )
+            .limit(1);
 
-        // Preserve authoritative upstream slugs if an endpoint lacking native slugs proposes a generated one.
-        let targetSlug =
-          currentById?.slugSource === 'upstream' &&
-          entry.slugSource === 'generated'
-            ? currentById.slug
-            : entry.slug;
+          // Preserve authoritative upstream slugs if an endpoint lacking native slugs proposes a generated one.
+          let targetSlug =
+            currentById?.slugSource === 'upstream' &&
+            entry.slugSource === 'generated'
+              ? currentById.slug
+              : entry.slug;
 
-        const targetSource: SlugSource =
-          currentById?.slugSource === 'upstream' &&
-          entry.slugSource === 'generated'
-            ? 'upstream'
-            : entry.slugSource;
+          const targetSource: SlugSource =
+            currentById?.slugSource === 'upstream' &&
+            entry.slugSource === 'generated'
+              ? 'upstream'
+              : entry.slugSource;
 
-        const [ownerOfSlug] = await tx
-          .select()
-          .from(entitySlugs)
-          .where(
-            and(
-              eq(entitySlugs.entityType, entry.entityType),
-              eq(entitySlugs.slug, targetSlug),
-            ),
-          )
-          .limit(1);
+          const [ownerOfSlug] = await tx
+            .select()
+            .from(entitySlugs)
+            .where(
+              and(
+                eq(entitySlugs.entityType, entry.entityType),
+                eq(entitySlugs.slug, targetSlug),
+              ),
+            )
+            .limit(1);
 
-        if (ownerOfSlug && ownerOfSlug.entityId !== entry.entityId) {
-          if (targetSource === 'upstream' && ownerOfSlug.slugSource === 'generated') {
-            const relocatedSlug = `${ownerOfSlug.slug}-${ownerOfSlug.entityId}`;
-            await tx
-              .update(entitySlugs)
-              .set({ slug: relocatedSlug, updatedAt: entry.updatedAt ?? now })
-              .where(
-                and(
-                  eq(entitySlugs.entityType, ownerOfSlug.entityType),
-                  eq(entitySlugs.entityId, ownerOfSlug.entityId),
-                ),
-              );
-          } else {
-            targetSlug = `${targetSlug}-${entry.entityId}`;
+          if (ownerOfSlug && ownerOfSlug.entityId !== entry.entityId) {
+            if (
+              targetSource === 'upstream' &&
+              ownerOfSlug.slugSource === 'generated'
+            ) {
+              const relocatedSlug = `${ownerOfSlug.slug}-${ownerOfSlug.entityId}`;
+              await tx
+                .update(entitySlugs)
+                .set({ slug: relocatedSlug, updatedAt: entry.updatedAt ?? now })
+                .where(
+                  and(
+                    eq(entitySlugs.entityType, ownerOfSlug.entityType),
+                    eq(entitySlugs.entityId, ownerOfSlug.entityId),
+                  ),
+                );
+            } else {
+              targetSlug = `${targetSlug}-${entry.entityId}`;
+            }
           }
-        }
 
-        await tx
-          .insert(entitySlugs)
-          .values({
-            entityType: entry.entityType,
-            entityId: entry.entityId,
-            slug: targetSlug,
-            canonicalName: entry.canonicalName,
-            slugSource: targetSource,
-            updatedAt: entry.updatedAt ?? now,
-          })
-          .onConflictDoUpdate({
-            target: [entitySlugs.entityType, entitySlugs.entityId],
-            set: {
+          await tx
+            .insert(entitySlugs)
+            .values({
+              entityType: entry.entityType,
+              entityId: entry.entityId,
               slug: targetSlug,
               canonicalName: entry.canonicalName,
               slugSource: targetSource,
               updatedAt: entry.updatedAt ?? now,
-            },
-          });
-      }
-    });
+            })
+            .onConflictDoUpdate({
+              target: [entitySlugs.entityType, entitySlugs.entityId],
+              set: {
+                slug: targetSlug,
+                canonicalName: entry.canonicalName,
+                slugSource: targetSource,
+                updatedAt: entry.updatedAt ?? now,
+              },
+            });
+        }
+      }),
+    );
   }
 
   async deleteEntitySlug(
     entityType: IndexedEntityType,
     entityId: number,
   ): Promise<void> {
-    await this.db
-      .delete(entitySlugs)
-      .where(
-        and(
-          eq(entitySlugs.entityType, entityType),
-          eq(entitySlugs.entityId, entityId),
+    await this.runSerializedWrite(() =>
+      this.db
+        .delete(entitySlugs)
+        .where(
+          and(
+            eq(entitySlugs.entityType, entityType),
+            eq(entitySlugs.entityId, entityId),
+          ),
         ),
-      );
+    );
   }
 
   async findLaunchSlugById(id: number): Promise<string | null> {
@@ -274,32 +292,36 @@ export class IndexRepository {
       return;
     }
 
-    await this.db.transaction(async (tx) => {
-      for (const entry of deduped.values()) {
-        await tx
-          .insert(launchIndex)
-          .values({
-            id: entry.id,
-            slug: entry.slug,
-            cosparId: entry.cosparId ?? null,
-            sortTimestamp: entry.sortTimestamp ?? null,
-            updatedAt: entry.updatedAt ?? now,
-          })
-          .onConflictDoUpdate({
-            target: launchIndex.id,
-            set: {
+    return this.runSerializedWrite(() =>
+      this.db.transaction(async (tx) => {
+        for (const entry of deduped.values()) {
+          await tx
+            .insert(launchIndex)
+            .values({
+              id: entry.id,
               slug: entry.slug,
               cosparId: entry.cosparId ?? null,
               sortTimestamp: entry.sortTimestamp ?? null,
               updatedAt: entry.updatedAt ?? now,
-            },
-          });
-      }
-    });
+            })
+            .onConflictDoUpdate({
+              target: launchIndex.id,
+              set: {
+                slug: entry.slug,
+                cosparId: entry.cosparId ?? null,
+                sortTimestamp: entry.sortTimestamp ?? null,
+                updatedAt: entry.updatedAt ?? now,
+              },
+            });
+        }
+      }),
+    );
   }
 
   async deleteLaunchIndex(id: number): Promise<void> {
-    await this.db.delete(launchIndex).where(eq(launchIndex.id, id));
+    await this.runSerializedWrite(() =>
+      this.db.delete(launchIndex).where(eq(launchIndex.id, id)),
+    );
   }
 
   async getSyncState(scope: SyncScope): Promise<{
@@ -329,24 +351,26 @@ export class IndexRepository {
   }
 
   async upsertSyncState(state: SyncStateUpsert): Promise<void> {
-    await this.db
-      .insert(indexSyncState)
-      .values({
-        scope: state.scope,
-        lastSyncedAt: state.lastSyncedAt,
-        nextPage: state.nextPage,
-        totalPages: state.totalPages,
-        complete: state.complete ? 1 : 0,
-      })
-      .onConflictDoUpdate({
-        target: indexSyncState.scope,
-        set: {
+    await this.runSerializedWrite(() =>
+      this.db
+        .insert(indexSyncState)
+        .values({
+          scope: state.scope,
           lastSyncedAt: state.lastSyncedAt,
           nextPage: state.nextPage,
           totalPages: state.totalPages,
           complete: state.complete ? 1 : 0,
-        },
-      });
+        })
+        .onConflictDoUpdate({
+          target: indexSyncState.scope,
+          set: {
+            lastSyncedAt: state.lastSyncedAt,
+            nextPage: state.nextPage,
+            totalPages: state.totalPages,
+            complete: state.complete ? 1 : 0,
+          },
+        }),
+    );
   }
 
   async ping(): Promise<boolean> {
