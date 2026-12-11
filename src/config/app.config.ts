@@ -1,0 +1,54 @@
+import { ConfigService } from '@nestjs/config';
+import { z } from 'zod';
+
+const booleanEnvSchema = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((value) => value === true || value === 'true' || value === '1');
+
+export const appConfigSchema = z.object({
+  port: z.coerce.number().int().min(1).max(65535).default(3000),
+  upstreamBaseUrl: z
+    .url()
+    .default('https://fdo.rocketlaunch.live/json')
+    .transform((url) => url.replace(/\/+$/, '')),
+  databaseUrl: z.string().min(1).default('file:./data/index.sqlite'),
+  upstreamTimeoutMs: z.coerce.number().int().min(100).max(60000).default(10000),
+  entityIndexTtlMs: z.coerce.number().int().min(1000).default(21_600_000),
+  launchUpcomingIndexTtlMs: z.coerce.number().int().min(1000).default(900_000),
+  launchBackfillTtlMs: z.coerce.number().int().min(1000).default(86_400_000),
+  enableDocs: booleanEnvSchema.default(true),
+  enableGraphiql: booleanEnvSchema.default(true),
+  nodeEnv: z.string().default('development'),
+});
+
+export type AppConfig = z.infer<typeof appConfigSchema>;
+
+export const APP_CONFIG_KEY = 'app';
+
+/**
+ * Loads and validates runtime configuration from environment variables.
+ * No upstream API key is loaded or stored here because keys are passed through per request.
+ */
+export function loadAppConfig(): { [APP_CONFIG_KEY]: AppConfig } {
+  const parsed = appConfigSchema.parse({
+    port: process.env.PORT,
+    upstreamBaseUrl: process.env.UPSTREAM_BASE_URL,
+    databaseUrl: process.env.DATABASE_URL,
+    upstreamTimeoutMs: process.env.UPSTREAM_TIMEOUT_MS,
+    entityIndexTtlMs: process.env.ENTITY_INDEX_TTL_MS,
+    launchUpcomingIndexTtlMs: process.env.LAUNCH_UPCOMING_INDEX_TTL_MS,
+    launchBackfillTtlMs: process.env.LAUNCH_BACKFILL_TTL_MS,
+    enableDocs: process.env.ENABLE_DOCS,
+    enableGraphiql: process.env.ENABLE_GRAPHIQL,
+    nodeEnv: process.env.NODE_ENV,
+  });
+
+  return { [APP_CONFIG_KEY]: parsed };
+}
+
+/**
+ * Reads the validated application configuration from NestJS ConfigService.
+ */
+export function getAppConfig(configService: ConfigService): AppConfig {
+  return configService.getOrThrow<AppConfig>(APP_CONFIG_KEY);
+}
