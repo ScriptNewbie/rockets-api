@@ -62,7 +62,7 @@ Available settings (see [`.env.example`](./.env.example)):
 - `THROTTLE_TTL_MS` (default `60000` / 1m)
 - `THROTTLE_LIMIT` (default `120` requests per TTL window per hashed API key, or per IP when unauthenticated)
 - `THROTTLE_IP_LIMIT` (default `2 * THROTTLE_LIMIT` = `240` requests per TTL window per normalized client IP, guarding against rotating fake keys). It applies to valid keys too, so several legitimate callers behind one NAT/egress IP share it; raise it if your consumers are server-side clients behind shared egress.
-- `TRUST_PROXY` (default `false`; set to the number of reverse-proxy hops in front of the app — `1` for Coolify/Traefik, which is baked into the [`Dockerfile`](./Dockerfile), `2` for e.g. Cloudflare → Traefik. **With `TRUST_PROXY` set, the container port must only be reachable through that proxy:** a client hitting it directly can forge `X-Forwarded-For` and bypass the per-IP limit. Too low a hop count puts every user into the proxy's IP bucket.)
+- `TRUST_PROXY` (default `false`, including in the Docker image; set it to the number of reverse-proxy hops in front of the app — `1` for Coolify/Traefik, `2` for e.g. Cloudflare → Traefik. Only set it when the container port is reachable solely through that proxy: a client hitting it directly can forge `X-Forwarded-For` and bypass the per-IP limit. Left unset behind a proxy, every user shares the proxy's IP bucket.)
 - `GRAPHQL_MAX_DEPTH` (default `6`)
 - `GRAPHQL_MAX_ALIASES` (default `15`)
 - `GRAPHQL_MAX_COMPLEXITY` (default `150`)
@@ -279,11 +279,12 @@ This repository includes a multi-stage [Dockerfile](./Dockerfile) and [.dockerig
 3. **Healthcheck**
    - The `Dockerfile` includes a built-in `HEALTHCHECK` calling `GET /health` on `127.0.0.1:${PORT}` every 30s. If you configure Coolify's UI healthcheck, set **Path:** `/health` and **Port:** `3000`.
 4. **Environment Variables**
-   - Defaults baked into the image work out of the box behind Coolify's reverse proxy:
+   - Defaults baked into the image:
      - `NODE_ENV=production`
      - `PORT=3000`
      - `DATABASE_URL=file:/app/data/index.sqlite`
-     - `TRUST_PROXY=1` (one proxy hop: Traefik). Do **not** publish port `3000` on the host (no Coolify "Ports Mappings"), otherwise clients can bypass Traefik and spoof `X-Forwarded-For`. If Cloudflare proxying is enabled in front of Traefik, set `TRUST_PROXY=2`.
+   - **Required in Coolify:**
+     - `TRUST_PROXY=1` (one proxy hop: Traefik; not baked into the image). Do **not** publish port `3000` on the host (no Coolify "Ports Mappings"), otherwise clients can bypass Traefik and spoof `X-Forwarded-For`. If Cloudflare proxying is enabled in front of Traefik, set `TRUST_PROXY=2`.
    - Under `NODE_ENV=production`, `ENABLE_DOCS` and `ENABLE_GRAPHIQL` default to `false` unless explicitly set to `true`; `ENABLE_GRAPHQL_INTROSPECTION` follows `ENABLE_GRAPHIQL` unless set explicitly.
    - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `ENABLE_GRAPHQL_INTROSPECTION` (`true`/`false`), `TRUST_PROXY`, `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`, `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`, `THROTTLE_IP_LIMIT`, `GRAPHQL_MAX_DEPTH`, `GRAPHQL_MAX_ALIASES`, `GRAPHQL_MAX_COMPLEXITY`, `GRAPHQL_MAX_UPSTREAM_CALLS`.
    - `WRITE_GRAPHQL_SCHEMA` defaults to `false`, so container filesystems remain read-only at runtime.
