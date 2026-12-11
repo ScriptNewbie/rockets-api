@@ -81,13 +81,16 @@ export const appConfigSchema = z
   })
   .transform((config) => {
     const isProduction = config.nodeEnv === 'production';
+    const enableGraphiql = config.enableGraphiql ?? !isProduction;
     return {
       ...config,
       throttleIpLimit: config.throttleIpLimit ?? config.throttleLimit * 2,
       enableDocs: config.enableDocs ?? !isProduction,
-      enableGraphiql: config.enableGraphiql ?? !isProduction,
+      enableGraphiql,
+      // GraphiQL loads the schema via introspection, so enabling it without introspection
+      // only yields INTROSPECTION_DISABLED errors. Follow GraphiQL unless set explicitly.
       enableGraphqlIntrospection:
-        config.enableGraphqlIntrospection ?? !isProduction,
+        config.enableGraphqlIntrospection ?? enableGraphiql,
     };
   });
 

@@ -70,7 +70,7 @@ Available settings (see [`.env.example`](./.env.example)):
 - `WRITE_GRAPHQL_SCHEMA` (default `false` so boot works on read-only filesystems; run `bun run build && bun run schema:generate` after schema changes)
 - `ENABLE_DOCS` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
 - `ENABLE_GRAPHIQL` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
-- `ENABLE_GRAPHQL_INTROSPECTION` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
+- `ENABLE_GRAPHQL_INTROSPECTION` (defaults to the value of `ENABLE_GRAPHIQL`, since GraphiQL needs introspection to load the schema; set `false` explicitly to keep it off)
 
 ### 3. Run the server
 
@@ -284,7 +284,7 @@ This repository includes a multi-stage [Dockerfile](./Dockerfile) and [.dockerig
      - `PORT=3000`
      - `DATABASE_URL=file:/app/data/index.sqlite`
      - `TRUST_PROXY=1` (one proxy hop: Traefik). Do **not** publish port `3000` on the host (no Coolify "Ports Mappings"), otherwise clients can bypass Traefik and spoof `X-Forwarded-For`. If Cloudflare proxying is enabled in front of Traefik, set `TRUST_PROXY=2`.
-   - Under `NODE_ENV=production`, `ENABLE_DOCS`, `ENABLE_GRAPHIQL`, and `ENABLE_GRAPHQL_INTROSPECTION` default to `false` unless explicitly set to `true`.
+   - Under `NODE_ENV=production`, `ENABLE_DOCS` and `ENABLE_GRAPHIQL` default to `false` unless explicitly set to `true`; `ENABLE_GRAPHQL_INTROSPECTION` follows `ENABLE_GRAPHIQL` unless set explicitly.
    - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `ENABLE_GRAPHQL_INTROSPECTION` (`true`/`false`), `TRUST_PROXY`, `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`, `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`, `THROTTLE_IP_LIMIT`, `GRAPHQL_MAX_DEPTH`, `GRAPHQL_MAX_ALIASES`, `GRAPHQL_MAX_COMPLEXITY`, `GRAPHQL_MAX_NESTED_LOOKUPS`.
    - `WRITE_GRAPHQL_SCHEMA` defaults to `false`, so container filesystems remain read-only at runtime.
    - **Do not configure an upstream API key env var**—consumers pass their own RocketLaunch.Live API key per request via `Authorization: Bearer` or `X-API-Key`.
