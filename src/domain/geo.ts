@@ -1,0 +1,112 @@
+export const US_STATE_CODE_TO_NAME: Record<string, string> = {
+  AL: 'Alabama',
+  AK: 'Alaska',
+  AZ: 'Arizona',
+  AR: 'Arkansas',
+  CA: 'California',
+  CO: 'Colorado',
+  CT: 'Connecticut',
+  DE: 'Delaware',
+  DC: 'District of Columbia',
+  FL: 'Florida',
+  GA: 'Georgia',
+  HI: 'Hawaii',
+  ID: 'Idaho',
+  IL: 'Illinois',
+  IN: 'Indiana',
+  IA: 'Iowa',
+  KS: 'Kansas',
+  KY: 'Kentucky',
+  LA: 'Louisiana',
+  ME: 'Maine',
+  MD: 'Maryland',
+  MA: 'Massachusetts',
+  MI: 'Michigan',
+  MN: 'Minnesota',
+  MS: 'Mississippi',
+  MO: 'Missouri',
+  MT: 'Montana',
+  NE: 'Nebraska',
+  NV: 'Nevada',
+  NH: 'New Hampshire',
+  NJ: 'New Jersey',
+  NM: 'New Mexico',
+  NY: 'New York',
+  NC: 'North Carolina',
+  ND: 'North Dakota',
+  OH: 'Ohio',
+  OK: 'Oklahoma',
+  OR: 'Oregon',
+  PA: 'Pennsylvania',
+  PR: 'Puerto Rico',
+  RI: 'Rhode Island',
+  SC: 'South Carolina',
+  SD: 'South Dakota',
+  TN: 'Tennessee',
+  TX: 'Texas',
+  UT: 'Utah',
+  VT: 'Vermont',
+  VA: 'Virginia',
+  VI: 'U.S. Virgin Islands',
+  WA: 'Washington',
+  WV: 'West Virginia',
+  WI: 'Wisconsin',
+  WY: 'Wyoming',
+  AS: 'American Samoa',
+  GU: 'Guam',
+  MP: 'Northern Mariana Islands',
+};
+
+export const US_STATE_NAME_TO_CODE: Record<string, string> = Object.fromEntries(
+  Object.entries(US_STATE_CODE_TO_NAME).map(([code, name]) => [
+    name.toLowerCase(),
+    code,
+  ]),
+);
+
+export const COUNTRY_NAME_TO_CODE: Record<string, string> = {
+  argentina: 'AR',
+  australia: 'AU',
+  belgium: 'BE',
+  brazil: 'BR',
+  canada: 'CA',
+  china: 'CN',
+  'french guiana': 'GF',
+  france: 'FR',
+  germany: 'DE',
+  india: 'IN',
+  iran: 'IR',
+  israel: 'IL',
+  italy: 'IT',
+  japan: 'JP',
+  kazakhstan: 'KZ',
+  'new zealand': 'NZ',
+  'north korea': 'KP',
+  norway: 'NO',
+  oman: 'OM',
+  poland: 'PL',
+  russia: 'RU',
+  'russian federation': 'RU',
+  'south korea': 'KR',
+  'korea, republic of': 'KR',
+  spain: 'ES',
+  sweden: 'SE',
+  ukraine: 'UA',
+  'united arab emirates': 'AE',
+  'united kingdom': 'GB',
+  'united states': 'US',
+  'united states of america': 'US',
+  usa: 'US',
+};
+
+export function lookupUsStateCode(name: string): string | null {
+  return US_STATE_NAME_TO_CODE[name.trim().toLowerCase()] ?? null;
+}
+
+export function lookupUsStateName(code: string): string | null {
+  return US_STATE_CODE_TO_NAME[code.trim().toUpperCase()] ?? null;
+}
+
+export function lookupCountryCode(name: string): string | null {
+  return COUNTRY_NAME_TO_CODE[name.trim().toLowerCase()] ?? null;
+}
