@@ -125,6 +125,36 @@ describe('IndexRepository', () => {
     ).toBe(99);
   });
 
+  it('disambiguates multi-way slug collisions when the fallback slug is also taken', async () => {
+    await repository.upsertEntitySlugs([
+      {
+        entityType: 'pad',
+        entityId: 54,
+        slug: 'pad-tbd',
+        canonicalName: 'Pad TBD 1',
+        slugSource: 'generated',
+      },
+      {
+        entityType: 'pad',
+        entityId: 100,
+        slug: 'pad-tbd-88',
+        canonicalName: 'Existing Suffixed Pad',
+        slugSource: 'generated',
+      },
+      {
+        entityType: 'pad',
+        entityId: 88,
+        slug: 'pad-tbd',
+        canonicalName: 'Pad TBD 2',
+        slugSource: 'generated',
+      },
+    ]);
+
+    expect(await repository.findEntityIdBySlug('pad', 'pad-tbd')).toBe(54);
+    expect(await repository.findEntityIdBySlug('pad', 'pad-tbd-88')).toBe(100);
+    expect(await repository.findEntityIdBySlug('pad', 'pad-tbd-88-2')).toBe(88);
+  });
+
   it('stores, updates, and deletes launch index mappings', async () => {
     await repository.upsertLaunchIndex([
       {

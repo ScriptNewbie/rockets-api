@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import DataLoader from 'dataloader';
 import type { AuthenticatedRequest } from '../auth/api-key.guard.js';
 import { extractApiKeyFromHeaders } from '../auth/api-key.util.js';
+import { mapWithConcurrency } from '../common/async-batch.util.js';
 import type {
   Company,
   Launch,
@@ -32,26 +33,6 @@ export interface RequestDataLoaders {
   missionById: DataLoader<number, Mission | null>;
   tagById: DataLoader<number, Tag | null>;
   launchById: DataLoader<LaunchLoaderKey, Launch | null, number>;
-}
-
-async function mapWithConcurrency<TInput, TOutput>(
-  items: readonly TInput[],
-  concurrency: number,
-  worker: (item: TInput) => Promise<TOutput>,
-): Promise<TOutput[]> {
-  const results = Array.from<TOutput>({ length: items.length });
-  let cursor = 0;
-
-  async function runWorker(): Promise<void> {
-    while (cursor < items.length) {
-      const index = cursor++;
-      results[index] = await worker(items[index]);
-    }
-  }
-
-  const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-  return results;
 }
 
 /**

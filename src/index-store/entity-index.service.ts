@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { fetchPagesInBatches } from '../common/async-batch.util.js';
 import { getAppConfig } from '../config/app.config.js';
 import type { IndexedEntityType } from '../database/schema.js';
-import { slugify } from '../domain/slugify.js';
+import { buildPadSlug, slugify } from '../domain/slugify.js';
 import { RocketLaunchClient } from '../upstream/rocket-launch.client.js';
 import type {
   UpstreamCompany,
@@ -30,6 +31,16 @@ const ENTITY_TO_ENDPOINT: Record<IndexedEntityType, UpstreamEndpoint> = {
 
 const REFERENCE_BATCH_SIZE = 3;
 const LAUNCH_BACKFILL_BATCH_SIZE = 4;
+
+function buildPageRange(startPage: number, endPage: number): number[] {
+  if (endPage < startPage) {
+    return [];
+  }
+  return Array.from(
+    { length: endPage - startPage + 1 },
+    (_, offset) => startPage + offset,
+  );
+}
 
 /**
  * Solves upstream identifier blind spots (missing slug filters, missing launch ID lookups)
@@ -100,7 +111,7 @@ export class EntityIndexService {
         slugEntries.push({
           entityType: 'pad',
           entityId: launch.pad.id,
-          slug: slugify(padFullName),
+          slug: buildPadSlug(launch.pad.name, launch.pad.location.name),
           canonicalName: padFullName,
           slugSource: 'generated',
         });
@@ -175,7 +186,7 @@ export class EntityIndexService {
       entries.push({
         entityType: 'pad',
         entityId: pad.id,
-        slug: slugify(fullName),
+        slug: buildPadSlug(pad.name, pad.location.name),
         canonicalName: fullName,
         slugSource: 'generated',
       });
@@ -327,9 +338,11 @@ export class EntityIndexService {
       }
     }
 
-    const { launchUpcomingIndexTtlMs, launchBackfillTtlMs } = getAppConfig(
-      this.configService,
-    );
+    const {
+      launchUpcomingIndexTtlMs,
+      launchBackfillTtlMs,
+      launchBackfillMaxPagesPerRequest,
+    } = getAppConfig(this.configService);
 
     const upcomingState = await this.repository.getSyncState('launch_upcoming');
     const isUpcomingFresh =
@@ -347,20 +360,35 @@ export class EntityIndexService {
       }
     }
 
-    while (true) {
+    let pagesScanned = 0;
+
+    while (pagesScanned < launchBackfillMaxPagesPerRequest) {
       const backfillState =
         await this.repository.getSyncState('launch_backfill');
-      const isBackfillFreshAndComplete =
-        backfillState !== null &&
-        backfillState.complete &&
-        Date.now() - backfillState.lastSyncedAt <= launchBackfillTtlMs;
 
-      if (isBackfillFreshAndComplete) {
-        return null;
+      if (backfillState?.complete) {
+        if (Date.now() - backfillState.lastSyncedAt <= launchBackfillTtlMs) {
+          return null;
+        }
+
+        await this.runSingleFlight('launch_backfill_refresh', () =>
+          this.refreshModifiedLaunches(
+            backfillState.lastSyncedAt,
+            backfillState.nextPage,
+            backfillState.totalPages,
+            launchBackfillMaxPagesPerRequest,
+            apiKey,
+          ),
+        );
+        return this.repository.findLaunchSlugById(id);
       }
 
+      const remainingBudget = launchBackfillMaxPagesPerRequest - pagesScanned;
+      const batchSize = Math.min(LAUNCH_BACKFILL_BATCH_SIZE, remainingBudget);
+      const beforeNextPage = backfillState?.nextPage ?? 1;
+
       await this.runSingleFlight('launch_backfill', () =>
-        this.advanceLaunchBackfillBatch(apiKey, launchBackfillTtlMs),
+        this.advanceLaunchBackfillBatch(batchSize, apiKey),
       );
 
       const resolved = await this.repository.findLaunchSlugById(id);
@@ -373,7 +401,14 @@ export class EntityIndexService {
       if (updatedState?.complete) {
         return null;
       }
+
+      pagesScanned += Math.max(
+        1,
+        (updatedState?.nextPage ?? beforeNextPage + 1) - beforeNextPage,
+      );
     }
+
+    return null;
   }
 
   async invalidateLaunch(id: number): Promise<void> {
@@ -393,27 +428,17 @@ export class EntityIndexService {
     );
     const totalPages = Math.max(1, firstPage.last_page);
 
-    for (let page = 2; page <= totalPages; page += REFERENCE_BATCH_SIZE) {
-      const batchPages: number[] = [];
-      for (
-        let offset = 0;
-        offset < REFERENCE_BATCH_SIZE && page + offset <= totalPages;
-        offset++
-      ) {
-        batchPages.push(page + offset);
-      }
-
-      await Promise.all(
-        batchPages.map((targetPage) =>
-          this.fetchAndRecordReferencePage(
-            entityType,
-            endpoint,
-            targetPage,
-            apiKey,
-          ),
+    await fetchPagesInBatches(
+      buildPageRange(2, totalPages),
+      REFERENCE_BATCH_SIZE,
+      (targetPage) =>
+        this.fetchAndRecordReferencePage(
+          entityType,
+          endpoint,
+          targetPage,
+          apiKey,
         ),
-      );
-    }
+    );
 
     await this.repository.upsertSyncState({
       scope: entityType,
@@ -466,26 +491,17 @@ export class EntityIndexService {
     await this.recordLaunches(firstPage.result);
 
     const totalPages = Math.max(1, firstPage.last_page);
-    for (let page = 2; page <= totalPages; page += REFERENCE_BATCH_SIZE) {
-      const batchPages: number[] = [];
-      for (
-        let offset = 0;
-        offset < REFERENCE_BATCH_SIZE && page + offset <= totalPages;
-        offset++
-      ) {
-        batchPages.push(page + offset);
-      }
-      const results = await Promise.all(
-        batchPages.map((targetPage) =>
-          this.upstreamClient.fetchEntity<UpstreamLaunch>(
-            'launches',
-            { page: targetPage, limit: 25 },
-            apiKey,
-          ),
+    const restPages = await fetchPagesInBatches(
+      buildPageRange(2, totalPages),
+      REFERENCE_BATCH_SIZE,
+      (targetPage) =>
+        this.upstreamClient.fetchEntity<UpstreamLaunch>(
+          'launches',
+          { page: targetPage, limit: 25 },
+          apiKey,
         ),
-      );
-      await this.recordLaunches(results.flatMap((res) => res.result));
-    }
+    );
+    await this.recordLaunches(restPages.flatMap((res) => res.result));
 
     await this.repository.upsertSyncState({
       scope: 'launch_upcoming',
@@ -496,20 +512,66 @@ export class EntityIndexService {
     });
   }
 
-  private async advanceLaunchBackfillBatch(
+  private async refreshModifiedLaunches(
+    lastSyncedAt: number,
+    preservedNextPage: number,
+    preservedTotalPages: number | null,
+    maxPages: number,
     apiKey: string,
-    backfillTtlMs: number,
+  ): Promise<void> {
+    const modifiedSince = new Date(lastSyncedAt).toISOString();
+    const firstPage = await this.upstreamClient.fetchEntity<UpstreamLaunch>(
+      'launches',
+      {
+        after_date: '1900-01-01',
+        modified_since: modifiedSince,
+        direction: 'desc',
+        page: 1,
+        limit: 25,
+      },
+      apiKey,
+    );
+    await this.recordLaunches(firstPage.result);
+
+    const endPage = Math.min(Math.max(1, firstPage.last_page), maxPages);
+    const restPages = await fetchPagesInBatches(
+      buildPageRange(2, endPage),
+      LAUNCH_BACKFILL_BATCH_SIZE,
+      (page) =>
+        this.upstreamClient.fetchEntity<UpstreamLaunch>(
+          'launches',
+          {
+            after_date: '1900-01-01',
+            modified_since: modifiedSince,
+            direction: 'desc',
+            page,
+            limit: 25,
+          },
+          apiKey,
+        ),
+    );
+    await this.recordLaunches(restPages.flatMap((res) => res.result));
+
+    await this.repository.upsertSyncState({
+      scope: 'launch_backfill',
+      lastSyncedAt: Date.now(),
+      nextPage: preservedNextPage,
+      totalPages: preservedTotalPages,
+      complete: true,
+    });
+  }
+
+  private async advanceLaunchBackfillBatch(
+    batchSize: number,
+    apiKey: string,
   ): Promise<void> {
     const current = await this.repository.getSyncState('launch_backfill');
-    const now = Date.now();
-    const shouldReset =
-      !current ||
-      (current.complete && now - current.lastSyncedAt > backfillTtlMs);
+    if (current?.complete) {
+      return;
+    }
 
-    const startPage = shouldReset ? 1 : Math.max(1, current.nextPage);
-
-    // Fetch startPage first if we don't yet know totalPages, or fetch a batch directly when totalPages is known.
-    let knownTotalPages = shouldReset ? null : current.totalPages;
+    const startPage = Math.max(1, current?.nextPage ?? 1);
+    let knownTotalPages = current?.totalPages ?? null;
     const launchesToRecord: UpstreamLaunch[] = [];
     let highestPageFetched = startPage;
 
@@ -528,19 +590,13 @@ export class EntityIndexService {
       knownTotalPages = Math.max(1, first.last_page);
       highestPageFetched = startPage;
 
-      const remainingInBatch: number[] = [];
-      for (
-        let offset = 1;
-        offset < LAUNCH_BACKFILL_BATCH_SIZE &&
-        startPage + offset <= knownTotalPages;
-        offset++
-      ) {
-        remainingInBatch.push(startPage + offset);
-      }
-
-      if (remainingInBatch.length > 0) {
-        const rest = await Promise.all(
-          remainingInBatch.map((page) =>
+      const endPage = Math.min(knownTotalPages, startPage + batchSize - 1);
+      const remainingPages = buildPageRange(startPage + 1, endPage);
+      if (remainingPages.length > 0) {
+        const rest = await fetchPagesInBatches(
+          remainingPages,
+          LAUNCH_BACKFILL_BATCH_SIZE,
+          (page) =>
             this.upstreamClient.fetchEntity<UpstreamLaunch>(
               'launches',
               {
@@ -551,24 +607,16 @@ export class EntityIndexService {
               },
               apiKey,
             ),
-          ),
         );
         for (const pageResult of rest) {
           launchesToRecord.push(...pageResult.result);
           knownTotalPages = Math.max(knownTotalPages, pageResult.last_page);
         }
-        highestPageFetched = remainingInBatch[remainingInBatch.length - 1];
+        highestPageFetched = remainingPages[remainingPages.length - 1];
       }
     } else {
-      const batchPages: number[] = [];
-      for (
-        let offset = 0;
-        offset < LAUNCH_BACKFILL_BATCH_SIZE &&
-        startPage + offset <= knownTotalPages;
-        offset++
-      ) {
-        batchPages.push(startPage + offset);
-      }
+      const endPage = Math.min(knownTotalPages, startPage + batchSize - 1);
+      const batchPages = buildPageRange(startPage, endPage);
 
       if (batchPages.length === 0) {
         await this.repository.upsertSyncState({
@@ -581,8 +629,10 @@ export class EntityIndexService {
         return;
       }
 
-      const results = await Promise.all(
-        batchPages.map((page) =>
+      const results = await fetchPagesInBatches(
+        batchPages,
+        LAUNCH_BACKFILL_BATCH_SIZE,
+        (page) =>
           this.upstreamClient.fetchEntity<UpstreamLaunch>(
             'launches',
             {
@@ -593,7 +643,6 @@ export class EntityIndexService {
             },
             apiKey,
           ),
-        ),
       );
       for (const pageResult of results) {
         launchesToRecord.push(...pageResult.result);
@@ -617,14 +666,25 @@ export class EntityIndexService {
   private async runSingleFlight(
     key: string,
     work: () => Promise<void>,
+    allowRetry = true,
   ): Promise<void> {
     const existing = this.inflightSyncs.get(key);
     if (existing) {
-      return existing;
+      try {
+        await existing;
+        return;
+      } catch (error) {
+        if (!allowRetry) {
+          throw error;
+        }
+        return this.runSingleFlight(key, work, false);
+      }
     }
 
     const promise = work().finally(() => {
-      this.inflightSyncs.delete(key);
+      if (this.inflightSyncs.get(key) === promise) {
+        this.inflightSyncs.delete(key);
+      }
     });
     this.inflightSyncs.set(key, promise);
     return promise;

@@ -202,7 +202,12 @@ export class IndexRepository {
               targetSource === 'upstream' &&
               ownerOfSlug.slugSource === 'generated'
             ) {
-              const relocatedSlug = `${ownerOfSlug.slug}-${ownerOfSlug.entityId}`;
+              const relocatedSlug = await this.findAvailableSlug(
+                tx,
+                ownerOfSlug.entityType,
+                `${ownerOfSlug.slug}-${ownerOfSlug.entityId}`,
+                ownerOfSlug.entityId,
+              );
               await tx
                 .update(entitySlugs)
                 .set({ slug: relocatedSlug, updatedAt: entry.updatedAt ?? now })
@@ -213,7 +218,12 @@ export class IndexRepository {
                   ),
                 );
             } else {
-              targetSlug = `${targetSlug}-${entry.entityId}`;
+              targetSlug = await this.findAvailableSlug(
+                tx,
+                entry.entityType,
+                `${targetSlug}-${entry.entityId}`,
+                entry.entityId,
+              );
             }
           }
 
@@ -239,6 +249,35 @@ export class IndexRepository {
         }
       }),
     );
+  }
+
+  private async findAvailableSlug(
+    tx: Pick<DrizzleDb, 'select'>,
+    entityType: IndexedEntityType,
+    baseSlug: string,
+    entityId: number,
+  ): Promise<string> {
+    let candidate = baseSlug;
+    let suffix = 1;
+    while (true) {
+      const [owner] = await tx
+        .select({ entityId: entitySlugs.entityId })
+        .from(entitySlugs)
+        .where(
+          and(
+            eq(entitySlugs.entityType, entityType),
+            eq(entitySlugs.slug, candidate),
+          ),
+        )
+        .limit(1);
+
+      if (!owner || owner.entityId === entityId) {
+        return candidate;
+      }
+
+      suffix += 1;
+      candidate = `${baseSlug}-${suffix}`;
+    }
   }
 
   async deleteEntitySlug(

@@ -16,6 +16,12 @@ export const appConfigSchema = z.object({
   entityIndexTtlMs: z.coerce.number().int().min(1000).default(21_600_000),
   launchUpcomingIndexTtlMs: z.coerce.number().int().min(1000).default(900_000),
   launchBackfillTtlMs: z.coerce.number().int().min(1000).default(86_400_000),
+  launchBackfillMaxPagesPerRequest: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(12),
   enableDocs: booleanEnvSchema.default(true),
   enableGraphiql: booleanEnvSchema.default(true),
   nodeEnv: z.string().default('development'),
@@ -38,6 +44,8 @@ export function loadAppConfig(): { [APP_CONFIG_KEY]: AppConfig } {
     entityIndexTtlMs: process.env.ENTITY_INDEX_TTL_MS,
     launchUpcomingIndexTtlMs: process.env.LAUNCH_UPCOMING_INDEX_TTL_MS,
     launchBackfillTtlMs: process.env.LAUNCH_BACKFILL_TTL_MS,
+    launchBackfillMaxPagesPerRequest:
+      process.env.LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST,
     enableDocs: process.env.ENABLE_DOCS,
     enableGraphiql: process.env.ENABLE_GRAPHIQL,
     nodeEnv: process.env.NODE_ENV,

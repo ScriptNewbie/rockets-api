@@ -27,14 +27,16 @@ describe('EntityIndexService', () => {
       fetchEntity: fetchEntityMock,
     } as unknown as RocketLaunchClient;
 
+    const appConfig = {
+      entityIndexTtlMs: 60_000,
+      launchUpcomingIndexTtlMs: 60_000,
+      launchBackfillTtlMs: 60_000,
+      launchBackfillMaxPagesPerRequest: 12,
+    };
     const configService = {
       getOrThrow: vi.fn().mockImplementation((key: string) => {
         if (key === APP_CONFIG_KEY) {
-          return {
-            entityIndexTtlMs: 60_000,
-            launchUpcomingIndexTtlMs: 60_000,
-            launchBackfillTtlMs: 60_000,
-          };
+          return appConfig;
         }
         throw new Error(`Unexpected config key ${key}`);
       }),
@@ -261,5 +263,268 @@ describe('EntityIndexService', () => {
     expect(await service.resolveLaunchSlugById(9999999, 'k')).toBeNull();
     // Should not hit upstream again since both upcoming & backfill are fresh and complete
     expect(fetchEntityMock).toHaveBeenCalledTimes(callCountAfterFind);
+  });
+
+  it('caps launch backfill pages per request and resumes from nextPage on subsequent lookups', async () => {
+    const configService = (
+      service as unknown as { configService: ConfigService }
+    ).configService;
+    const appConfig = configService.getOrThrow<{
+      entityIndexTtlMs: number;
+      launchUpcomingIndexTtlMs: number;
+      launchBackfillTtlMs: number;
+      launchBackfillMaxPagesPerRequest: number;
+    }>(APP_CONFIG_KEY);
+    appConfig.launchBackfillMaxPagesPerRequest = 4;
+
+    fetchEntityMock.mockImplementation(
+      async (
+        _endpoint: string,
+        query: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        if (!('after_date' in query)) {
+          return {
+            count: 0,
+            limit: 25,
+            last_page: 1,
+            total: 0,
+            result: [],
+          };
+        }
+
+        const page = Number(query.page ?? 1);
+        const launchId = page === 7 ? 6137 : 5000 + page;
+        return {
+          count: 1,
+          limit: 25,
+          last_page: 20,
+          total: 500,
+          result: [
+            {
+              id: launchId,
+              name: `Launch ${launchId}`,
+              slug: `launch-${launchId}`,
+              sort_date: '1700000000',
+              date_str: '2023-11-14',
+              provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+              vehicle: { id: 1, name: 'Falcon 9', slug: 'falcon-9' },
+              pad: {
+                id: 1,
+                name: 'SLC-40',
+                location: {
+                  id: 1,
+                  name: 'Cape Canaveral',
+                  slug: 'cape-canaveral',
+                },
+              },
+              tags: [],
+            },
+          ],
+        };
+      },
+    );
+
+    const firstAttempt = await service.resolveLaunchSlugById(6137, 'k');
+    expect(firstAttempt).toBeNull();
+
+    const stateAfterFirst = await repository.getSyncState('launch_backfill');
+    expect(stateAfterFirst).toMatchObject({
+      nextPage: 5,
+      totalPages: 20,
+      complete: false,
+    });
+
+    const secondAttempt = await service.resolveLaunchSlugById(6137, 'k');
+    expect(secondAttempt).toBe('launch-6137');
+
+    const stateAfterSecond = await repository.getSyncState('launch_backfill');
+    expect(stateAfterSecond).toMatchObject({
+      nextPage: 9,
+      totalPages: 20,
+      complete: false,
+    });
+  });
+
+  it('refreshes expired completed backfill with modified_since without resetting nextPage', async () => {
+    fetchEntityMock.mockImplementation(
+      async (
+        _endpoint: string,
+        query: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        if (!('after_date' in query) && !('modified_since' in query)) {
+          return {
+            count: 0,
+            limit: 25,
+            last_page: 1,
+            total: 0,
+            result: [],
+          };
+        }
+
+        if ('modified_since' in query) {
+          return {
+            count: 1,
+            limit: 25,
+            last_page: 1,
+            total: 1,
+            result: [
+              {
+                id: 8888,
+                name: 'Modified Launch 8888',
+                slug: 'modified-launch-8888',
+                sort_date: '1700000000',
+                date_str: '2023-11-14',
+                provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+                vehicle: { id: 1, name: 'Falcon 9', slug: 'falcon-9' },
+                pad: {
+                  id: 1,
+                  name: 'SLC-40',
+                  location: {
+                    id: 1,
+                    name: 'Cape Canaveral',
+                    slug: 'cape-canaveral',
+                  },
+                },
+                tags: [],
+              },
+            ],
+          };
+        }
+
+        const page = Number(query.page ?? 1);
+        const launchId = 6100 + page;
+        return {
+          count: 1,
+          limit: 25,
+          last_page: 2,
+          total: 2,
+          result: [
+            {
+              id: launchId,
+              name: `Launch ${launchId}`,
+              slug: `launch-${launchId}`,
+              sort_date: '1700000000',
+              date_str: '2023-11-14',
+              provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+              vehicle: { id: 1, name: 'Falcon 9', slug: 'falcon-9' },
+              pad: {
+                id: 1,
+                name: 'SLC-40',
+                location: {
+                  id: 1,
+                  name: 'Cape Canaveral',
+                  slug: 'cape-canaveral',
+                },
+              },
+              tags: [],
+            },
+          ],
+        };
+      },
+    );
+
+    expect(await service.resolveLaunchSlugById(6102, 'k')).toBe('launch-6102');
+    const completedState = await repository.getSyncState('launch_backfill');
+    expect(completedState).toMatchObject({
+      nextPage: 3,
+      totalPages: 2,
+      complete: true,
+    });
+
+    await repository.upsertSyncState({
+      scope: 'launch_backfill',
+      nextPage: completedState!.nextPage,
+      totalPages: completedState!.totalPages,
+      complete: true,
+      lastSyncedAt: Date.now() - 120_000,
+    });
+
+    fetchEntityMock.mockClear();
+
+    expect(await service.resolveLaunchSlugById(8888, 'k')).toBe(
+      'modified-launch-8888',
+    );
+    expect(fetchEntityMock).toHaveBeenCalledWith(
+      'launches',
+      expect.objectContaining({
+        modified_since: expect.any(String),
+        page: 1,
+      }),
+      'k',
+    );
+    const refreshedState = await repository.getSyncState('launch_backfill');
+    expect(refreshedState).toMatchObject({
+      nextPage: 3,
+      totalPages: 2,
+      complete: true,
+    });
+  });
+
+  it('isolates single-flight upstream failures so waiting callers retry with their own API key', async () => {
+    let markBadStarted!: () => void;
+    const badStarted = new Promise<void>((resolve) => {
+      markBadStarted = resolve;
+    });
+    let releaseBadRequest!: () => void;
+    const badGate = new Promise<void>((resolve) => {
+      releaseBadRequest = resolve;
+    });
+
+    fetchEntityMock.mockImplementation(
+      async (
+        _endpoint: string,
+        query: Record<string, unknown>,
+        apiKey: string,
+      ): Promise<Record<string, unknown>> => {
+        if (apiKey === 'bad-key') {
+          markBadStarted();
+          await badGate;
+          throw new Error('Upstream rejected key');
+        }
+
+        if (!('after_date' in query)) {
+          return {
+            count: 1,
+            limit: 25,
+            last_page: 1,
+            total: 1,
+            result: [
+              {
+                id: 7001,
+                name: 'Recovered Launch',
+                slug: 'recovered-launch',
+                sort_date: '1900000000',
+                date_str: '2030-03-16',
+                provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+                vehicle: { id: 1, name: 'Falcon 9', slug: 'falcon-9' },
+                pad: {
+                  id: 1,
+                  name: 'SLC-40',
+                  location: {
+                    id: 1,
+                    name: 'Cape Canaveral',
+                    slug: 'cape-canaveral',
+                  },
+                },
+                tags: [],
+              },
+            ],
+          };
+        }
+
+        return { count: 0, limit: 25, last_page: 1, total: 0, result: [] };
+      },
+    );
+
+    const callerA = service.resolveLaunchSlugById(7001, 'bad-key');
+    await badStarted;
+
+    const callerB = service.resolveLaunchSlugById(7001, 'good-key');
+    // Allow callerB to finish SQLite lookup and await callerA's in-flight promise
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releaseBadRequest();
+
+    await expect(callerA).rejects.toThrow('Upstream rejected key');
+    await expect(callerB).resolves.toBe('recovered-launch');
   });
 });

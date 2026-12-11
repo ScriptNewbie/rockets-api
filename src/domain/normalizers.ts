@@ -39,7 +39,7 @@ import {
   type Tag,
   type Vehicle,
 } from './models.js';
-import { slugify } from './slugify.js';
+import { buildPadSlug, slugify } from './slugify.js';
 
 function normalizeNonEmptyString(
   value: string | null | undefined,
@@ -278,7 +278,7 @@ export function normalizePad(
   return {
     id: raw.id,
     name: raw.name,
-    slug: slugOverride ?? slugify(fullName),
+    slug: slugOverride ?? buildPadSlug(raw.name, raw.location.name),
     fullName,
     location,
   };
@@ -493,7 +493,7 @@ export function normalizeLaunch(
     pad: {
       id: raw.pad.id,
       name: raw.pad.name,
-      slug: padSlugOverride ?? slugify(padFullName),
+      slug: padSlugOverride ?? buildPadSlug(raw.pad.name, raw.pad.location.name),
       fullName: padFullName,
       location: {
         id: raw.pad.location.id,

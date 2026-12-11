@@ -11,3 +11,10 @@ export function slugify(input: string): string {
 
   return normalized || 'unknown';
 }
+
+/**
+ * Generates a consistent pad slug across both /pads and /launches responses.
+ */
+export function buildPadSlug(padName: string, locationName: string): string {
+  return slugify(`${padName}, ${locationName}`);
+}
