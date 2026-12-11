@@ -1,0 +1,342 @@
+# ------------------------------------------------------
+# THIS FILE WAS AUTOMATICALLY GENERATED (DO NOT MODIFY)
+# ------------------------------------------------------
+
+input CompaniesFilterInput {
+  active: Boolean
+  country: String
+  limit: Int = 25
+  name: String
+  page: Int = 1
+}
+
+type Company {
+  active: Boolean!
+  country: Country
+  id: Int!
+  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+  name: String!
+  slug: String!
+  vehicles(limit: Int, page: Int): PaginatedVehicles!
+}
+
+type Coordinates {
+  latitude: Float!
+  longitude: Float!
+}
+
+type Country {
+  code: String
+  name: String!
+}
+
+type EstimatedDate {
+  day: Int
+  month: Int
+  quarter: Int
+  year: Int
+}
+
+type Launch {
+  cosparId: String
+  hasLaunched: Boolean!
+  id: Int!
+  launchDescription: String
+  media: [LaunchMedia!]!
+  missionDescription: String
+  missions: [Mission!]!
+  modifiedAt: String
+  name: String!
+  pad: Pad!
+  provider: Company!
+  quicktext: String
+  result: LaunchResult!
+  slug: String!
+  suborbital: Boolean!
+  tags: [Tag!]!
+  timing: LaunchTiming!
+  url: String!
+  vehicle: Vehicle!
+  weather: LaunchWeather
+}
+
+type LaunchMedia {
+  approved: Boolean!
+  bilibiliRoomId: String
+  featured: Boolean!
+  id: Int!
+  launchDayFeatured: Boolean!
+  liveStatus: Boolean
+  platform: MediaPlatform!
+  url: String
+  xAccountId: String
+  xPostId: String
+  youtubeVideoId: String
+}
+
+"""Outcome status of a rocket launch."""
+enum LaunchResult {
+  FAILURE
+  IN_FLIGHT_ABORT
+  NOT_SET
+  PARTIAL_FAILURE
+  SUCCESS
+}
+
+"""Time window scope for querying launches."""
+enum LaunchScope {
+  ALL
+  PAST
+  UPCOMING
+}
+
+type LaunchTiming {
+  dateDisplay: String
+  estimatedDate: EstimatedDate
+  sortDate: String!
+  sortTimestamp: Int!
+  t0: String
+  windowClose: String
+  windowOpen: String
+}
+
+type LaunchWeather {
+  condition: String
+  icon: String
+  summary: String
+  temperatureC: Float
+  temperatureF: Float
+  updatedAt: String
+  windSpeedKph: Float
+  windSpeedMph: Float
+}
+
+input LaunchesFilterInput {
+  afterDate: String
+  beforeDate: String
+  cosparId: String
+  country: String
+  direction: SortDirection
+  limit: Int = 25
+  locationId: Int
+  locationSlug: String
+  modifiedSince: String
+  padId: Int
+  padSlug: String
+  page: Int = 1
+  providerId: Int
+  providerSlug: String
+  scope: LaunchScope
+  search: String
+  state: String
+  tagId: Int
+  tagSlug: String
+  vehicleId: Int
+  vehicleSlug: String
+}
+
+type Location {
+  coordinates: Coordinates
+  country: Country
+  id: Int!
+  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+  name: String!
+  pads: [PadRef!]!
+  slug: String!
+  state: RegionState
+  utcOffset: Float
+}
+
+input LocationsFilterInput {
+  country: String
+  limit: Int = 25
+  name: String
+  page: Int = 1
+  state: String
+}
+
+"""Streaming or social platform hosting launch media."""
+enum MediaPlatform {
+  BILIBILI
+  OTHER
+  X
+  YOUTUBE
+}
+
+type Mission {
+  company: Company
+  description: String
+  id: Int!
+  launch: Launch
+  launchId: Int
+  name: String!
+}
+
+input MissionsFilterInput {
+  limit: Int = 25
+  name: String
+  page: Int = 1
+}
+
+type Pad {
+  fullName: String!
+  id: Int!
+  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+  location: Location!
+  name: String!
+  slug: String!
+}
+
+type PadRef {
+  id: Int!
+  name: String!
+}
+
+input PadsFilterInput {
+  country: String
+  limit: Int = 25
+  locationId: Int
+  locationSlug: String
+  name: String
+  page: Int = 1
+  state: String
+}
+
+type PaginatedCompanies {
+  attribution: String!
+  items: [Company!]!
+  pagination: PaginationMeta!
+}
+
+type PaginatedLaunches {
+  attribution: String!
+  items: [Launch!]!
+  pagination: PaginationMeta!
+}
+
+type PaginatedLocations {
+  attribution: String!
+  items: [Location!]!
+  pagination: PaginationMeta!
+}
+
+type PaginatedMissions {
+  attribution: String!
+  items: [Mission!]!
+  pagination: PaginationMeta!
+}
+
+type PaginatedPads {
+  attribution: String!
+  items: [Pad!]!
+  pagination: PaginationMeta!
+}
+
+type PaginatedTags {
+  attribution: String!
+  items: [Tag!]!
+  pagination: PaginationMeta!
+}
+
+type PaginatedVehicles {
+  attribution: String!
+  items: [Vehicle!]!
+  pagination: PaginationMeta!
+}
+
+type PaginationMeta {
+  count: Int!
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  limit: Int!
+  page: Int!
+  total: Int!
+  totalPages: Int!
+}
+
+type Query {
+  """List aerospace launch provider companies."""
+  companies(filter: CompaniesFilterInput): PaginatedCompanies!
+
+  """Fetch a single company by id or slug."""
+  company(id: Int, slug: String): Company
+
+  """Fetch a single launch by exactly one of id, slug, or cosparId."""
+  launch(cosparId: String, id: Int, slug: String): Launch
+
+  """
+  List rocket launches with clean filtering across time windows, entities, geography, and search.
+  """
+  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+
+  """Fetch a single location by id or slug."""
+  location(id: Int, slug: String): Location
+
+  """List spaceports and launch locations."""
+  locations(filter: LocationsFilterInput): PaginatedLocations!
+
+  """Fetch a single mission by numeric id."""
+  mission(id: Int!): Mission
+
+  """List payload missions."""
+  missions(filter: MissionsFilterInput): PaginatedMissions!
+
+  """Fetch a single pad by id or slug."""
+  pad(id: Int, slug: String): Pad
+
+  """List launch pads."""
+  pads(filter: PadsFilterInput): PaginatedPads!
+
+  """Fetch a single tag by id or slug."""
+  tag(id: Int, slug: String): Tag
+
+  """List launch category tags."""
+  tags(filter: TagsFilterInput): PaginatedTags!
+
+  """Fetch a single vehicle by id or slug."""
+  vehicle(id: Int, slug: String): Vehicle
+
+  """List launch vehicles."""
+  vehicles(filter: VehiclesFilterInput): PaginatedVehicles!
+}
+
+type RegionState {
+  code: String
+  name: String!
+}
+
+"""Sort order direction for launch results."""
+enum SortDirection {
+  ASC
+  DESC
+}
+
+type Tag {
+  id: Int!
+  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+  slug: String!
+  text: String!
+}
+
+input TagsFilterInput {
+  limit: Int = 25
+  page: Int = 1
+  search: String
+}
+
+type Vehicle {
+  company: Company
+  companyId: Int
+  id: Int!
+  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+  name: String!
+  slug: String!
+}
+
+input VehiclesFilterInput {
+  companyId: Int
+  companySlug: String
+  limit: Int = 25
+  name: String
+  page: Int = 1
+}

@@ -14,6 +14,7 @@ import { MissionsModule } from './modules/missions/missions.module.js';
 import { PadsModule } from './modules/pads/pads.module.js';
 import { TagsModule } from './modules/tags/tags.module.js';
 import { VehiclesModule } from './modules/vehicles/vehicles.module.js';
+import { RocketsGraphQLModule } from './graphql/graphql.module.js';
 import { UpstreamModule } from './upstream/upstream.module.js';
 
 @Module({
@@ -55,6 +56,7 @@ import { UpstreamModule } from './upstream/upstream.module.js';
     PadsModule,
     MissionsModule,
     TagsModule,
+    RocketsGraphQLModule,
   ],
   providers: [
     {
