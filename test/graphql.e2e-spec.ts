@@ -6,6 +6,7 @@ import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
 import { ATTRIBUTION_HEADER, DATA_ATTRIBUTION } from '../src/common/attribution.js';
 import {
+  MOCK_LAUNCHES,
   MockRocketLaunchServer,
   VALID_TEST_API_KEY,
 } from './helpers/mock-upstream.js';
@@ -738,5 +739,49 @@ describe('GraphQL API (e2e)', () => {
       httpStatus: 400,
     });
     expect(typeof malformedJsonRes.body.errors[0].message).toBe('string');
+  });
+
+  it('caps per-request nested lookups for embedded lists whose length the complexity rule cannot see', async () => {
+    const rideshare = {
+      ...MOCK_LAUNCHES[MOCK_LAUNCHES.length - 1],
+      missions: Array.from({ length: 80 }, (_, i) => ({
+        id: 50_000 + i,
+        name: `Payload ${i}`,
+        description: null,
+      })),
+    };
+    mockUpstream.setEndpointOverride('launches', (_query, _req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          valid_auth: true,
+          count: 1,
+          limit: 25,
+          total: 1,
+          last_page: 1,
+          result: [rideshare],
+        }),
+      );
+      return true;
+    });
+
+    const res = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: '{ launches(filter: { limit: 20 }) { items { missions { id company { id } } } } }',
+      })
+      .expect(200);
+
+    const missionCalls = mockUpstream.requests.filter(
+      (r) => r.endpoint === 'missions',
+    );
+    expect(missionCalls.length).toBe(50);
+    expect(res.body.data.launches.items[0].missions).toHaveLength(80);
+    expect(res.body.errors).toHaveLength(30);
+    expect(res.body.errors[0].extensions).toEqual({
+      code: 'NESTED_LOOKUP_LIMIT_EXCEEDED',
+      httpStatus: 400,
+    });
   });
 });

@@ -66,6 +66,7 @@ Available settings (see [`.env.example`](./.env.example)):
 - `GRAPHQL_MAX_DEPTH` (default `6`)
 - `GRAPHQL_MAX_ALIASES` (default `15`)
 - `GRAPHQL_MAX_COMPLEXITY` (default `150`)
+- `GRAPHQL_MAX_NESTED_LOOKUPS` (default `50`; runtime cap on distinct per-entity upstream lookups one GraphQL request may trigger, e.g. `Mission.company` across a rideshare's 100 embedded missions; fields past the cap resolve to `null` with a `NESTED_LOOKUP_LIMIT_EXCEEDED` error while the rest of the response is returned)
 - `WRITE_GRAPHQL_SCHEMA` (default `false` so boot works on read-only filesystems; run `bun run build && bun run schema:generate` after schema changes)
 - `ENABLE_DOCS` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
 - `ENABLE_GRAPHIQL` (defaults to `true` in dev/test and `false` when `NODE_ENV=production`)
@@ -170,7 +171,7 @@ curl -H "Authorization: Bearer $RLL_KEY" \
 
 ## GraphQL API (`/graphql`)
 
-The code-first GraphQL schema (`src/schema.gql`) exposes unified types with per-request `DataLoader` batching, lazy hydration, and query guards enforcing maximum depth (`GRAPHQL_MAX_DEPTH`), aliases (`GRAPHQL_MAX_ALIASES`), and variable-/schema-aware complexity (`GRAPHQL_MAX_COMPLEXITY`) while exempting schema introspection (`__schema`, `__type`, `__typename`):
+The code-first GraphQL schema (`src/schema.gql`) exposes unified types with per-request `DataLoader` batching, lazy hydration, and query guards enforcing maximum depth (`GRAPHQL_MAX_DEPTH`), aliases (`GRAPHQL_MAX_ALIASES`), variable-/schema-aware complexity (`GRAPHQL_MAX_COMPLEXITY`), and a runtime nested-lookup cap (`GRAPHQL_MAX_NESTED_LOOKUPS`) while exempting schema introspection (`__schema`, `__type`, `__typename`):
 
 - Selecting summary fields (`provider { id name slug }`, `vehicle { id name slug }`, `pad { id name location { id name slug } }`) inside `launches` executes **zero extra upstream calls**.
 - Selecting enriched fields (`provider { active country { code name } }`, `location { coordinates { latitude longitude } utcOffset pads { id name } }`, `mission { launch { ... } }`) automatically batches and deduplicates lookups per request.
@@ -284,7 +285,7 @@ This repository includes a multi-stage [Dockerfile](./Dockerfile) and [.dockerig
      - `DATABASE_URL=file:/app/data/index.sqlite`
      - `TRUST_PROXY=1`
    - Under `NODE_ENV=production`, `ENABLE_DOCS`, `ENABLE_GRAPHIQL`, and `ENABLE_GRAPHQL_INTROSPECTION` default to `false` unless explicitly set to `true`.
-   - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `ENABLE_GRAPHQL_INTROSPECTION` (`true`/`false`), `TRUST_PROXY`, `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`, `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`, `THROTTLE_IP_LIMIT`, `GRAPHQL_MAX_DEPTH`, `GRAPHQL_MAX_ALIASES`, `GRAPHQL_MAX_COMPLEXITY`.
+   - Optional overrides: `ENABLE_DOCS` (`true`/`false`), `ENABLE_GRAPHIQL` (`true`/`false`), `ENABLE_GRAPHQL_INTROSPECTION` (`true`/`false`), `TRUST_PROXY`, `UPSTREAM_TIMEOUT_MS`, `ENTITY_INDEX_TTL_MS`, `LAUNCH_UPCOMING_INDEX_TTL_MS`, `LAUNCH_BACKFILL_TTL_MS`, `LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST`, `THROTTLE_TTL_MS`, `THROTTLE_LIMIT`, `THROTTLE_IP_LIMIT`, `GRAPHQL_MAX_DEPTH`, `GRAPHQL_MAX_ALIASES`, `GRAPHQL_MAX_COMPLEXITY`, `GRAPHQL_MAX_NESTED_LOOKUPS`.
    - `WRITE_GRAPHQL_SCHEMA` defaults to `false`, so container filesystems remain read-only at runtime.
    - **Do not configure an upstream API key env var**—consumers pass their own RocketLaunch.Live API key per request via `Authorization: Bearer` or `X-API-Key`.
 5. **Replicas / Scaling**

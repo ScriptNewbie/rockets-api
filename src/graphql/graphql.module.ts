@@ -76,6 +76,7 @@ const SAFE_GRAPHQL_ERROR_CODES = new Set([
   'UPSTREAM_UNREACHABLE',
   'UPSTREAM_RATE_LIMITED',
   'INDEX_WARMING_UP',
+  'NESTED_LOOKUP_LIMIT_EXCEEDED',
 ]);
 
 function unwrapError(error: unknown): unknown {

@@ -196,7 +196,7 @@ const MISSIONS: UpstreamMission[] = [
   },
 ];
 
-const LAUNCHES: UpstreamLaunch[] = [
+export const MOCK_LAUNCHES: UpstreamLaunch[] = [
   {
     id: 6137,
     cospar_id: '1958-001',
@@ -521,7 +521,7 @@ export class MockRocketLaunchServer {
     res: ServerResponse,
   ): void {
     // Deliberately mimic broken upstream ?id= when no slug/date params narrow it down.
-    let list = [...LAUNCHES];
+    let list = [...MOCK_LAUNCHES];
 
     if (query.slug) {
       list = list.filter((l) => l.slug === query.slug);
