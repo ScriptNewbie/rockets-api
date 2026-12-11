@@ -79,7 +79,9 @@ export function parseIdOrSlug(raw: string): ParsedIdOrSlug {
   if (!trimmed) {
     throw new BadRequestException('Identifier must not be empty.');
   }
-  if (/^\d+$/.test(trimmed)) {
+  // Only canonical decimal integers are IDs; "007" or "0" are treated as slugs so a
+  // zero-padded slug is never silently read as a different entity's numeric ID.
+  if (/^[1-9]\d*$/.test(trimmed)) {
     const id = Number(trimmed);
     if (!Number.isSafeInteger(id) || id <= 0) {
       throw new BadRequestException(

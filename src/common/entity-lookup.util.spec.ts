@@ -54,4 +54,21 @@ describe('getEntityByIdOrSlugOrThrow', () => {
     ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(findBySlug).not.toHaveBeenCalled();
   });
+
+  it('treats zero-padded all-digit identifiers as slugs, not numeric ids', async () => {
+    const findById = vi.fn();
+    const findBySlug = vi.fn().mockResolvedValue({ id: 12, slug: '007' });
+
+    const entity = await getEntityByIdOrSlugOrThrow({
+      idOrSlug: '007',
+      entityLabel: 'Tag',
+      apiKey: 'key',
+      findById,
+      findBySlug,
+    });
+
+    expect(entity).toEqual({ id: 12, slug: '007' });
+    expect(findById).not.toHaveBeenCalled();
+    expect(findBySlug).toHaveBeenCalledWith('007', 'key');
+  });
 });
