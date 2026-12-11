@@ -234,4 +234,24 @@ describe('formatGraphQLError', () => {
       httpStatus: 502,
     });
   });
+
+  it('passes Apollo persisted-query codes through without logging them as server errors', () => {
+    const logSpy = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    const formatted = formatGraphQLError(
+      {
+        message: 'PersistedQueryNotFound',
+        extensions: { code: 'PERSISTED_QUERY_NOT_FOUND' },
+      },
+      new GraphQLError('PersistedQueryNotFound', {
+        extensions: { code: 'PERSISTED_QUERY_NOT_FOUND' },
+      }),
+    );
+
+    expect(formatted.message).toBe('PersistedQueryNotFound');
+    expect(formatted.extensions).toEqual({ code: 'PERSISTED_QUERY_NOT_FOUND' });
+    expect(logSpy).not.toHaveBeenCalled();
+    logSpy.mockRestore();
+  });
 });

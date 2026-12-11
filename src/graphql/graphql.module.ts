@@ -61,6 +61,11 @@ const SAFE_GRAPHQL_ERROR_CODES = new Set([
   'BAD_USER_INPUT',
   'GRAPHQL_PARSE_FAILED',
   'GRAPHQL_VALIDATION_FAILED',
+  // Apollo client-protocol errors: clients must see these to recover (e.g. APQ re-sends the
+  // full query on PERSISTED_QUERY_NOT_FOUND), and they are not server faults worth logging.
+  'PERSISTED_QUERY_NOT_FOUND',
+  'PERSISTED_QUERY_NOT_SUPPORTED',
+  'OPERATION_RESOLUTION_FAILURE',
   'BAD_REQUEST',
   'UNAUTHENTICATED',
   'FORBIDDEN',
