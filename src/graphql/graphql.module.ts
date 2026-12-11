@@ -23,6 +23,11 @@ import { MissionsResolver } from './resolvers/missions.resolver.js';
 import { PadsResolver } from './resolvers/pads.resolver.js';
 import { TagsResolver } from './resolvers/tags.resolver.js';
 import { VehiclesResolver } from './resolvers/vehicles.resolver.js';
+import {
+  createMaxAliasesRule,
+  createMaxComplexityRule,
+  createMaxDepthRule,
+} from './validation-rules.js';
 
 const STATUS_TO_GRAPHQL_CODE: Record<number, string> = {
   [HttpStatus.BAD_REQUEST]: 'BAD_USER_INPUT',
@@ -35,7 +40,18 @@ const STATUS_TO_GRAPHQL_CODE: Record<number, string> = {
   [HttpStatus.GATEWAY_TIMEOUT]: 'TIMEOUT',
 };
 
-function formatGraphQLError(
+const SAFE_GRAPHQL_ERROR_CODES = new Set([
+  'BAD_USER_INPUT',
+  'GRAPHQL_PARSE_FAILED',
+  'GRAPHQL_VALIDATION_FAILED',
+  'BAD_REQUEST',
+  'UNAUTHENTICATED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'RATE_LIMITED',
+]);
+
+export function formatGraphQLError(
   formattedError: GraphQLFormattedError,
   error: unknown,
 ): GraphQLFormattedError {
@@ -74,9 +90,24 @@ function formatGraphQLError(
     };
   }
 
+  const errorCode =
+    typeof existingExtensions.code === 'string'
+      ? existingExtensions.code
+      : undefined;
+  if (errorCode && SAFE_GRAPHQL_ERROR_CODES.has(errorCode)) {
+    return {
+      ...formattedError,
+      extensions: existingExtensions,
+    };
+  }
+
   return {
-    ...formattedError,
-    extensions: existingExtensions,
+    message: 'Internal server error',
+    locations: formattedError.locations,
+    path: formattedError.path,
+    extensions: {
+      code: 'INTERNAL_SERVER_ERROR',
+    },
   };
 }
 
@@ -113,9 +144,14 @@ class GraphQLLoadersModule {}
         configService: ConfigService,
         dataLoaderFactory: DataLoaderFactory,
       ): ApolloDriverConfig => {
-        const { enableGraphiql, nodeEnv } = getAppConfig(configService);
-        const shouldWriteSchema =
-          nodeEnv === 'development' && !process.env.VITEST;
+        const {
+          enableGraphiql,
+          writeGraphqlSchema,
+          graphqlMaxDepth,
+          graphqlMaxAliases,
+          graphqlMaxComplexity,
+        } = getAppConfig(configService);
+        const shouldWriteSchema = writeGraphqlSchema && !process.env.VITEST;
 
         return {
           autoSchemaFile: shouldWriteSchema
@@ -125,10 +161,15 @@ class GraphQLLoadersModule {}
           graphiql: enableGraphiql
             ? {
                 isHeadersEditorEnabled: true,
-                shouldPersistHeaders: true,
+                shouldPersistHeaders: false,
               }
             : false,
           introspection: true,
+          validationRules: [
+            createMaxDepthRule(graphqlMaxDepth),
+            createMaxAliasesRule(graphqlMaxAliases),
+            createMaxComplexityRule(graphqlMaxComplexity),
+          ],
           context: ({ req, res }: { req: Request; res: Response }) => ({
             req: req as unknown as AuthenticatedRequest,
             res,

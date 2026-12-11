@@ -1,5 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { parseIdOrSlug } from '../../common/query.schemas.js';
+import { Injectable } from '@nestjs/common';
+import {
+  findIndexedEntityBySlug,
+  getEntityByIdOrSlugOrThrow,
+} from '../../common/entity-lookup.util.js';
 import type { Location, PaginatedResult } from '../../domain/models.js';
 import { normalizeLocation, paginateResult } from '../../domain/normalizers.js';
 import { EntityIndexService } from '../../index-store/entity-index.service.js';
@@ -60,43 +63,26 @@ export class LocationsService {
   }
 
   async findBySlug(slug: string, apiKey: string): Promise<Location | null> {
-    const normalizedSlug = slug.trim().toLowerCase();
-    if (!normalizedSlug) {
-      return null;
-    }
-
-    const id = await this.entityIndex.resolveEntityIdBySlug(
-      'location',
-      normalizedSlug,
+    return findIndexedEntityBySlug({
+      entityType: 'location',
+      slug,
       apiKey,
-    );
-    if (id === null) {
-      return null;
-    }
-
-    const location = await this.findById(id, apiKey);
-    if (!location) {
-      await this.entityIndex.invalidateEntity('location', id);
-      return null;
-    }
-
-    return location;
+      entityIndex: this.entityIndex,
+      findById: (id, key) => this.findById(id, key),
+    });
   }
 
   async getByIdOrSlugOrThrow(
     idOrSlug: string,
     apiKey: string,
   ): Promise<Location> {
-    const parsed = parseIdOrSlug(idOrSlug);
-    const location =
-      parsed.kind === 'id'
-        ? await this.findById(parsed.id, apiKey)
-        : await this.findBySlug(parsed.slug, apiKey);
-
-    if (!location) {
-      throw new NotFoundException(`Location "${idOrSlug}" was not found.`);
-    }
-    return location;
+    return getEntityByIdOrSlugOrThrow({
+      idOrSlug,
+      entityLabel: 'Location',
+      apiKey,
+      findById: (id, key) => this.findById(id, key),
+      findBySlug: (slug, key) => this.findBySlug(slug, key),
+    });
   }
 
   private async indexAndNormalizeLocations(

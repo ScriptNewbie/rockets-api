@@ -1,14 +1,9 @@
 import { z } from 'zod';
-import {
-  booleanStringSchema,
-  countryCodeSchema,
-  paginationFields,
-} from '../../common/query.schemas.js';
+import { companiesCommonFilterFields } from '../../common/filter.schemas.js';
+import { booleanStringSchema } from '../../common/query.schemas.js';
 
 export const companiesQuerySchema = z.object({
-  ...paginationFields,
-  name: z.string().trim().min(1).max(200).optional(),
-  country: countryCodeSchema.optional(),
+  ...companiesCommonFilterFields,
   active: booleanStringSchema.optional(),
 });
 

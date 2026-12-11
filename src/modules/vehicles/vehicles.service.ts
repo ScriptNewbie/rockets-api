@@ -1,5 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { parseIdOrSlug } from '../../common/query.schemas.js';
+import { Injectable } from '@nestjs/common';
+import {
+  findIndexedEntityBySlug,
+  getEntityByIdOrSlugOrThrow,
+} from '../../common/entity-lookup.util.js';
 import { emptyPaginatedResult } from '../../common/rest.response.js';
 import type { PaginatedResult, Vehicle } from '../../domain/models.js';
 import { normalizeVehicle, paginateResult } from '../../domain/normalizers.js';
@@ -76,43 +79,26 @@ export class VehiclesService {
   }
 
   async findBySlug(slug: string, apiKey: string): Promise<Vehicle | null> {
-    const normalizedSlug = slug.trim().toLowerCase();
-    if (!normalizedSlug) {
-      return null;
-    }
-
-    const id = await this.entityIndex.resolveEntityIdBySlug(
-      'vehicle',
-      normalizedSlug,
+    return findIndexedEntityBySlug({
+      entityType: 'vehicle',
+      slug,
       apiKey,
-    );
-    if (id === null) {
-      return null;
-    }
-
-    const vehicle = await this.findById(id, apiKey);
-    if (!vehicle) {
-      await this.entityIndex.invalidateEntity('vehicle', id);
-      return null;
-    }
-
-    return vehicle;
+      entityIndex: this.entityIndex,
+      findById: (id, key) => this.findById(id, key),
+    });
   }
 
   async getByIdOrSlugOrThrow(
     idOrSlug: string,
     apiKey: string,
   ): Promise<Vehicle> {
-    const parsed = parseIdOrSlug(idOrSlug);
-    const vehicle =
-      parsed.kind === 'id'
-        ? await this.findById(parsed.id, apiKey)
-        : await this.findBySlug(parsed.slug, apiKey);
-
-    if (!vehicle) {
-      throw new NotFoundException(`Vehicle "${idOrSlug}" was not found.`);
-    }
-    return vehicle;
+    return getEntityByIdOrSlugOrThrow({
+      idOrSlug,
+      entityLabel: 'Vehicle',
+      apiKey,
+      findById: (id, key) => this.findById(id, key),
+      findBySlug: (slug, key) => this.findBySlug(slug, key),
+    });
   }
 
   private async indexAndNormalizeVehicles(

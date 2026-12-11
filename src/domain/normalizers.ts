@@ -303,11 +303,11 @@ export function normalizeMission(
   };
 }
 
-export function normalizeTag(raw: UpstreamTag): Tag {
+export function normalizeTag(raw: UpstreamTag, slugOverride?: string): Tag {
   return {
     id: raw.id,
     text: raw.text,
-    slug: normalizeNonEmptyString(raw.slug) ?? slugify(raw.text),
+    slug: slugOverride ?? normalizeNonEmptyString(raw.slug) ?? slugify(raw.text),
   };
 }
 

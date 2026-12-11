@@ -129,8 +129,8 @@ export class CompanyModel {
   @Field(() => String)
   slug: string;
 
-  @Field(() => Boolean)
-  active?: boolean;
+  @Field(() => Boolean, { nullable: true })
+  active?: boolean | null;
 
   @Field(() => CountryModel, { nullable: true })
   country?: CountryModel | null;

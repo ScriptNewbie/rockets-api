@@ -2,13 +2,16 @@ import { BadRequestException } from '@nestjs/common';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { z } from 'zod';
 import {
-  countryCodeSchema,
-  dateStringSchema,
-  idParamSchema,
-  isoDateTimeSchema,
-  paginationFields,
-  stateAbbrSchema,
-} from '../common/query.schemas.js';
+  buildLaunchesCommonFilterFields,
+  buildPadsFilterSchema,
+  buildVehiclesFilterSchema,
+  companiesCommonFilterFields,
+  filterStringSchema,
+  locationsFilterSchema,
+  missionsFilterSchema,
+  tagsFilterSchema,
+} from '../common/filter.schemas.js';
+import { idParamSchema, paginationFields } from '../common/query.schemas.js';
 import type { LaunchesFilter } from '../modules/launches/launches.service.js';
 
 /**
@@ -43,26 +46,9 @@ export function parseGraphqlInput<TSchema extends StandardSchemaV1>(
 }
 
 const gqlLaunchesFilterSchema = z.object({
-  ...paginationFields,
+  ...buildLaunchesCommonFilterFields(false),
   scope: z.enum(['UPCOMING', 'PAST', 'ALL']).optional(),
   direction: z.enum(['ASC', 'DESC']).optional(),
-  afterDate: dateStringSchema.optional(),
-  beforeDate: dateStringSchema.optional(),
-  modifiedSince: isoDateTimeSchema.optional(),
-  cosparId: z.string().trim().min(1).max(32).optional(),
-  providerId: z.number().int().positive().optional(),
-  providerSlug: z.string().trim().min(1).max(200).optional(),
-  vehicleId: z.number().int().positive().optional(),
-  vehicleSlug: z.string().trim().min(1).max(200).optional(),
-  locationId: z.number().int().positive().optional(),
-  locationSlug: z.string().trim().min(1).max(200).optional(),
-  padId: z.number().int().positive().optional(),
-  padSlug: z.string().trim().min(1).max(200).optional(),
-  tagId: z.number().int().positive().optional(),
-  tagSlug: z.string().trim().min(1).max(200).optional(),
-  state: stateAbbrSchema.optional(),
-  country: countryCodeSchema.optional(),
-  search: z.string().trim().min(1).max(200).optional(),
 });
 
 export function parseLaunchesFilterInput(input: unknown): LaunchesFilter {
@@ -79,50 +65,25 @@ export function parseLaunchesFilterInput(input: unknown): LaunchesFilter {
 }
 
 export const gqlCompaniesFilterSchema = z.object({
-  ...paginationFields,
-  name: z.string().trim().min(1).max(200).optional(),
-  country: countryCodeSchema.optional(),
+  ...companiesCommonFilterFields,
   active: z.boolean().optional(),
 });
 
-export const gqlVehiclesFilterSchema = z.object({
-  ...paginationFields,
-  name: z.string().trim().min(1).max(200).optional(),
-  companyId: z.number().int().positive().optional(),
-  companySlug: z.string().trim().min(1).max(200).optional(),
-});
+export const gqlVehiclesFilterSchema = buildVehiclesFilterSchema(false);
 
-export const gqlLocationsFilterSchema = z.object({
-  ...paginationFields,
-  name: z.string().trim().min(1).max(200).optional(),
-  state: stateAbbrSchema.optional(),
-  country: countryCodeSchema.optional(),
-});
+export const gqlLocationsFilterSchema = locationsFilterSchema;
 
-export const gqlPadsFilterSchema = z.object({
-  ...paginationFields,
-  name: z.string().trim().min(1).max(200).optional(),
-  state: stateAbbrSchema.optional(),
-  country: countryCodeSchema.optional(),
-  locationId: z.number().int().positive().optional(),
-  locationSlug: z.string().trim().min(1).max(200).optional(),
-});
+export const gqlPadsFilterSchema = buildPadsFilterSchema(false);
 
-export const gqlMissionsFilterSchema = z.object({
-  ...paginationFields,
-  name: z.string().trim().min(1).max(200).optional(),
-});
+export const gqlMissionsFilterSchema = missionsFilterSchema;
 
-export const gqlTagsFilterSchema = z.object({
-  ...paginationFields,
-  search: z.string().trim().min(1).max(200).optional(),
-});
+export const gqlTagsFilterSchema = tagsFilterSchema;
 
 export const gqlPaginationSchema = z.object(paginationFields);
 
 export const gqlPositiveIdSchema = idParamSchema;
 
-export const gqlNonEmptySlugSchema = z.string().trim().min(1).max(200);
+export const gqlNonEmptySlugSchema = filterStringSchema;
 
 export function assertExactlyOneLookup(
   providedCount: number,

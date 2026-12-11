@@ -1,5 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { parseIdOrSlug } from '../../common/query.schemas.js';
+import { Injectable } from '@nestjs/common';
+import {
+  findIndexedEntityBySlug,
+  getEntityByIdOrSlugOrThrow,
+} from '../../common/entity-lookup.util.js';
 import type { PaginatedResult, Tag } from '../../domain/models.js';
 import { normalizeTag, paginateResult } from '../../domain/normalizers.js';
 import { EntityIndexService } from '../../index-store/entity-index.service.js';
@@ -36,8 +39,7 @@ export class TagsService {
       apiKey,
     );
 
-    await this.entityIndex.recordTags(envelope.result);
-    const items = envelope.result.map(normalizeTag);
+    const items = await this.indexAndNormalizeTags(envelope.result);
     return paginateResult(items, envelope, page);
   }
 
@@ -52,45 +54,43 @@ export class TagsService {
       apiKey,
     );
 
-    await this.entityIndex.recordTags(envelope.result);
-    const matched = envelope.result.find((tag) => tag.id === id);
-    return matched ? normalizeTag(matched) : null;
+    const items = await this.indexAndNormalizeTags(envelope.result);
+    return items.find((tag) => tag.id === id) ?? null;
   }
 
   async findBySlug(slug: string, apiKey: string): Promise<Tag | null> {
-    const normalizedSlug = slug.trim().toLowerCase();
-    if (!normalizedSlug) {
-      return null;
-    }
-
-    const id = await this.entityIndex.resolveEntityIdBySlug(
-      'tag',
-      normalizedSlug,
+    return findIndexedEntityBySlug({
+      entityType: 'tag',
+      slug,
       apiKey,
-    );
-    if (id === null) {
-      return null;
-    }
-
-    const tag = await this.findById(id, apiKey);
-    if (!tag) {
-      await this.entityIndex.invalidateEntity('tag', id);
-      return null;
-    }
-
-    return tag;
+      entityIndex: this.entityIndex,
+      findById: (id, key) => this.findById(id, key),
+    });
   }
 
   async getByIdOrSlugOrThrow(idOrSlug: string, apiKey: string): Promise<Tag> {
-    const parsed = parseIdOrSlug(idOrSlug);
-    const tag =
-      parsed.kind === 'id'
-        ? await this.findById(parsed.id, apiKey)
-        : await this.findBySlug(parsed.slug, apiKey);
+    return getEntityByIdOrSlugOrThrow({
+      idOrSlug,
+      entityLabel: 'Tag',
+      apiKey,
+      findById: (id, key) => this.findById(id, key),
+      findBySlug: (slug, key) => this.findBySlug(slug, key),
+    });
+  }
 
-    if (!tag) {
-      throw new NotFoundException(`Tag "${idOrSlug}" was not found.`);
+  private async indexAndNormalizeTags(
+    rawTags: readonly UpstreamTag[],
+  ): Promise<Tag[]> {
+    if (rawTags.length === 0) {
+      return [];
     }
-    return tag;
+
+    await this.entityIndex.recordTags(rawTags);
+    const slugs = await this.entityIndex.getEntitySlugsByIds(
+      'tag',
+      rawTags.map((tag) => tag.id),
+    );
+
+    return rawTags.map((raw) => normalizeTag(raw, slugs.get(raw.id)));
   }
 }

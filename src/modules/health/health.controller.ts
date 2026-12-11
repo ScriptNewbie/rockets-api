@@ -1,28 +1,24 @@
-import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { Controller, Get } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
+import { SkipThrottle } from '@nestjs/throttler';
 import { Public } from '../../auth/public.decorator.js';
-import { IndexRepository } from '../../index-store/index.repository.js';
+import { IndexDbHealthIndicator } from './index-db.health.js';
 
 @ApiTags('Health')
+@Public()
+@SkipThrottle()
 @Controller('health')
 export class HealthController {
-  constructor(private readonly indexRepository: IndexRepository) {}
+  constructor(
+    private readonly health: HealthCheckService,
+    private readonly indexDbHealth: IndexDbHealthIndicator,
+  ) {}
 
-  @Public()
   @Get()
-  @ApiOperation({ summary: 'Check service and index database health' })
-  @ApiResponse({ status: 200, description: 'Service is healthy.' })
-  @ApiResponse({ status: 503, description: 'Index database check failed.' })
-  async check() {
-    const dbOk = await this.indexRepository.ping().catch(() => false);
-    if (!dbOk) {
-      throw new ServiceUnavailableException('Index database unavailable.');
-    }
-
-    return {
-      status: 'ok',
-      database: 'ok',
-      timestamp: new Date().toISOString(),
-    };
+  @HealthCheck()
+  @ApiOperation({ summary: 'Service and SQLite identifier index health check' })
+  check() {
+    return this.health.check([() => this.indexDbHealth.isHealthy('database')]);
   }
 }

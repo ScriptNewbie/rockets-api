@@ -1,5 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { parseIdOrSlug } from '../../common/query.schemas.js';
+import { Injectable } from '@nestjs/common';
+import { getEntityByIdOrSlugOrThrow } from '../../common/entity-lookup.util.js';
 import type { Company, PaginatedResult } from '../../domain/models.js';
 import { normalizeCompany, paginateResult } from '../../domain/normalizers.js';
 import { EntityIndexService } from '../../index-store/entity-index.service.js';
@@ -87,15 +87,12 @@ export class CompaniesService {
     idOrSlug: string,
     apiKey: string,
   ): Promise<Company> {
-    const parsed = parseIdOrSlug(idOrSlug);
-    const company =
-      parsed.kind === 'id'
-        ? await this.findById(parsed.id, apiKey)
-        : await this.findBySlug(parsed.slug, apiKey);
-
-    if (!company) {
-      throw new NotFoundException(`Company "${idOrSlug}" was not found.`);
-    }
-    return company;
+    return getEntityByIdOrSlugOrThrow({
+      idOrSlug,
+      entityLabel: 'Company',
+      apiKey,
+      findById: (id, key) => this.findById(id, key),
+      findBySlug: (slug, key) => this.findBySlug(slug, key),
+    });
   }
 }

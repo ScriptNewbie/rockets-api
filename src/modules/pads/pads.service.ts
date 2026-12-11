@@ -1,5 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { parseIdOrSlug } from '../../common/query.schemas.js';
+import { Injectable } from '@nestjs/common';
+import {
+  findIndexedEntityBySlug,
+  getEntityByIdOrSlugOrThrow,
+} from '../../common/entity-lookup.util.js';
 import { emptyPaginatedResult } from '../../common/rest.response.js';
 import type { Pad, PaginatedResult } from '../../domain/models.js';
 import { normalizePad, paginateResult } from '../../domain/normalizers.js';
@@ -80,40 +83,23 @@ export class PadsService {
   }
 
   async findBySlug(slug: string, apiKey: string): Promise<Pad | null> {
-    const normalizedSlug = slug.trim().toLowerCase();
-    if (!normalizedSlug) {
-      return null;
-    }
-
-    const id = await this.entityIndex.resolveEntityIdBySlug(
-      'pad',
-      normalizedSlug,
+    return findIndexedEntityBySlug({
+      entityType: 'pad',
+      slug,
       apiKey,
-    );
-    if (id === null) {
-      return null;
-    }
-
-    const pad = await this.findById(id, apiKey);
-    if (!pad) {
-      await this.entityIndex.invalidateEntity('pad', id);
-      return null;
-    }
-
-    return pad;
+      entityIndex: this.entityIndex,
+      findById: (id, key) => this.findById(id, key),
+    });
   }
 
   async getByIdOrSlugOrThrow(idOrSlug: string, apiKey: string): Promise<Pad> {
-    const parsed = parseIdOrSlug(idOrSlug);
-    const pad =
-      parsed.kind === 'id'
-        ? await this.findById(parsed.id, apiKey)
-        : await this.findBySlug(parsed.slug, apiKey);
-
-    if (!pad) {
-      throw new NotFoundException(`Pad "${idOrSlug}" was not found.`);
-    }
-    return pad;
+    return getEntityByIdOrSlugOrThrow({
+      idOrSlug,
+      entityLabel: 'Pad',
+      apiKey,
+      findById: (id, key) => this.findById(id, key),
+      findBySlug: (slug, key) => this.findBySlug(slug, key),
+    });
   }
 
   private async indexAndNormalizePads(

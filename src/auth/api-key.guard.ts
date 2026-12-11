@@ -14,8 +14,6 @@ export interface AuthenticatedRequest {
   rocketApiKey?: string;
 }
 
-const INTROSPECTION_FIELDS = new Set(['__schema', '__type', '__typename']);
-
 /**
  * Global authentication passthrough guard supporting both HTTP and GraphQL contexts.
  * Never persists or falls back to a server-stored key; requires the caller's RocketLaunch.Live key.
@@ -37,15 +35,6 @@ export class ApiKeyGuard implements CanActivate {
     const key = request?.rocketApiKey ?? extractApiKeyFromHeaders(request?.headers ?? {});
 
     if (!key) {
-      if (context.getType<GqlContextType>() === 'graphql') {
-        const info = GqlExecutionContext.create(context).getInfo<{
-          fieldName?: string;
-        }>();
-        if (info?.fieldName && INTROSPECTION_FIELDS.has(info.fieldName)) {
-          return true;
-        }
-      }
-
       throw new UnauthorizedException(
         'Missing RocketLaunch.Live API key. Pass Authorization: Bearer <key> or X-API-Key: <key>.',
       );

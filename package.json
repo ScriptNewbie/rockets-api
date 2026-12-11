@@ -8,6 +8,7 @@
   "type": "module",
   "scripts": {
     "build": "nest build",
+    "schema:generate": "WRITE_GRAPHQL_SCHEMA=true DATABASE_URL=file::memory: node --input-type=module -e \"import { NestFactory } from '@nestjs/core'; import { AppModule } from './dist/app.module.js'; const app = await NestFactory.createApplicationContext(AppModule, { logger: false }); await app.close();\"",
     "deploy": "nest deploy",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
@@ -34,6 +35,8 @@
     "@nestjs/platform-express": "^12.0.1",
     "@nestjs/resilience": "^1.0.0",
     "@nestjs/swagger": "^12.1.3",
+    "@nestjs/terminus": "^12.2.1",
+    "@nestjs/throttler": "^6.8.0",
     "dataloader": "^2.2.3",
     "drizzle-orm": "^0.45.4",
     "graphql": "^17.1.0",

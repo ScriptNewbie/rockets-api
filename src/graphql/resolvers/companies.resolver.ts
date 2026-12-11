@@ -94,16 +94,16 @@ export class CompaniesResolver {
     return hydrated?.slug ?? slugify(company.name);
   }
 
-  @ResolveField(() => Boolean)
+  @ResolveField(() => Boolean, { nullable: true })
   async active(
     @Parent() company: CompanySummary,
     @Context() ctx: GraphQLContext,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     if (typeof company.active === 'boolean') {
       return company.active;
     }
     const hydrated = await ctx.loaders.companyById.load(company.id);
-    return hydrated?.active ?? true;
+    return hydrated?.active ?? null;
   }
 
   @ResolveField(() => CountryModel, { nullable: true })

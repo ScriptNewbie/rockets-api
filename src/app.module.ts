@@ -2,7 +2,9 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { ResilienceModule } from '@nestjs/resilience';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { ApiKeyGuard } from './auth/api-key.guard.js';
+import { AppThrottlerGuard } from './auth/app-throttler.guard.js';
 import { getAppConfig, loadAppConfig } from './config/app.config.js';
 import { DatabaseModule } from './database/database.module.js';
 import { IndexStoreModule } from './index-store/index-store.module.js';
@@ -22,6 +24,20 @@ import { UpstreamModule } from './upstream/upstream.module.js';
     ConfigModule.forRoot({
       isGlobal: true,
       load: [loadAppConfig],
+    }),
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const { throttleTtlMs, throttleLimit } = getAppConfig(configService);
+        return {
+          throttlers: [
+            {
+              ttl: throttleTtlMs,
+              limit: throttleLimit,
+            },
+          ],
+        };
+      },
     }),
     ResilienceModule.forRootAsync({
       inject: [ConfigService],
@@ -59,6 +75,10 @@ import { UpstreamModule } from './upstream/upstream.module.js';
     RocketsGraphQLModule,
   ],
   providers: [
+    {
+      provide: APP_GUARD,
+      useClass: AppThrottlerGuard,
+    },
     {
       provide: APP_GUARD,
       useClass: ApiKeyGuard,

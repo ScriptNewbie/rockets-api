@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { parseIdOrSlug } from '../../common/query.schemas.js';
+import { getEntityByIdOrSlugOrThrow } from '../../common/entity-lookup.util.js';
 import { emptyPaginatedResult } from '../../common/rest.response.js';
 import type { IndexedEntityType } from '../../database/schema.js';
 import type { Launch, PaginatedResult } from '../../domain/models.js';
@@ -262,16 +262,13 @@ export class LaunchesService {
     idOrSlug: string,
     apiKey: string,
   ): Promise<Launch> {
-    const parsed = parseIdOrSlug(idOrSlug);
-    const launch =
-      parsed.kind === 'id'
-        ? await this.findById(parsed.id, apiKey)
-        : await this.findBySlug(parsed.slug, apiKey);
-
-    if (!launch) {
-      throw new NotFoundException(`Launch "${idOrSlug}" was not found.`);
-    }
-    return launch;
+    return getEntityByIdOrSlugOrThrow({
+      idOrSlug,
+      entityLabel: 'Launch',
+      apiKey,
+      findById: (id, key) => this.findById(id, key),
+      findBySlug: (slug, key) => this.findBySlug(slug, key),
+    });
   }
 
   private async resolveFilterId(

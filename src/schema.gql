@@ -11,7 +11,7 @@ input CompaniesFilterInput {
 }
 
 type Company {
-  active: Boolean!
+  active: Boolean
   country: Country
   id: Int!
   launches(filter: LaunchesFilterInput): PaginatedLaunches!

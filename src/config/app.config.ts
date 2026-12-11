@@ -22,6 +22,17 @@ export const appConfigSchema = z.object({
     .min(1)
     .max(100)
     .default(12),
+  throttleTtlMs: z.coerce.number().int().min(1000).default(60_000),
+  throttleLimit: z.coerce.number().int().min(1).default(120),
+  graphqlMaxDepth: z.coerce.number().int().min(1).max(30).default(6),
+  graphqlMaxAliases: z.coerce.number().int().min(1).max(100).default(15),
+  graphqlMaxComplexity: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .max(5000)
+    .default(150),
+  writeGraphqlSchema: booleanEnvSchema.default(false),
   enableDocs: booleanEnvSchema.default(true),
   enableGraphiql: booleanEnvSchema.default(true),
   nodeEnv: z.string().default('development'),
@@ -46,6 +57,12 @@ export function loadAppConfig(): { [APP_CONFIG_KEY]: AppConfig } {
     launchBackfillTtlMs: process.env.LAUNCH_BACKFILL_TTL_MS,
     launchBackfillMaxPagesPerRequest:
       process.env.LAUNCH_BACKFILL_MAX_PAGES_PER_REQUEST,
+    throttleTtlMs: process.env.THROTTLE_TTL_MS,
+    throttleLimit: process.env.THROTTLE_LIMIT,
+    graphqlMaxDepth: process.env.GRAPHQL_MAX_DEPTH,
+    graphqlMaxAliases: process.env.GRAPHQL_MAX_ALIASES,
+    graphqlMaxComplexity: process.env.GRAPHQL_MAX_COMPLEXITY,
+    writeGraphqlSchema: process.env.WRITE_GRAPHQL_SCHEMA,
     enableDocs: process.env.ENABLE_DOCS,
     enableGraphiql: process.env.ENABLE_GRAPHIQL,
     nodeEnv: process.env.NODE_ENV,
