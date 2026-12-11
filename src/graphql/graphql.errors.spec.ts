@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   HttpException,
   HttpStatus,
@@ -176,6 +177,50 @@ describe('formatGraphQLError', () => {
       code: 'RATE_LIMITED',
       httpStatus: 429,
       retryAfter: 60,
+    });
+  });
+
+  it('preserves UPSTREAM_INVALID_RESPONSE and UPSTREAM_UNREACHABLE codes and strips redundant status extension', () => {
+    const invalidResponse = formatGraphQLError(
+      {
+        message: 'Bad Gateway',
+        extensions: {
+          code: 'INTERNAL_SERVER_ERROR',
+          status: 502,
+          stacktrace: ['at RocketLaunchClient'],
+        },
+      },
+      new BadGatewayException({
+        statusCode: HttpStatus.BAD_GATEWAY,
+        code: 'UPSTREAM_INVALID_RESPONSE',
+        message:
+          'RocketLaunch.Live /vehicles unexpectedly returned an HTML page instead of JSON.',
+      }),
+    );
+
+    expect(invalidResponse.message).toBe(
+      'RocketLaunch.Live /vehicles unexpectedly returned an HTML page instead of JSON.',
+    );
+    expect(invalidResponse.extensions).toEqual({
+      code: 'UPSTREAM_INVALID_RESPONSE',
+      httpStatus: 502,
+    });
+
+    const unreachable = formatGraphQLError(
+      {
+        message: 'Bad Gateway',
+        extensions: { code: 'INTERNAL_SERVER_ERROR', status: 502 },
+      },
+      new BadGatewayException({
+        statusCode: HttpStatus.BAD_GATEWAY,
+        code: 'UPSTREAM_UNREACHABLE',
+        message: 'Failed to communicate with RocketLaunch.Live upstream.',
+      }),
+    );
+
+    expect(unreachable.extensions).toEqual({
+      code: 'UPSTREAM_UNREACHABLE',
+      httpStatus: 502,
     });
   });
 });

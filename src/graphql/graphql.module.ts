@@ -72,6 +72,8 @@ const SAFE_GRAPHQL_ERROR_CODES = new Set([
   'OUTBOUND_RATE_LIMITED',
   'SERVICE_UNAVAILABLE',
   'UPSTREAM_ERROR',
+  'UPSTREAM_INVALID_RESPONSE',
+  'UPSTREAM_UNREACHABLE',
   'UPSTREAM_RATE_LIMITED',
   'INDEX_WARMING_UP',
 ]);
@@ -141,6 +143,7 @@ export function formatGraphQLError(
   }
 
   if (unwrapped instanceof HttpException) {
+    delete existingExtensions.status;
     const httpStatus = unwrapped.getStatus();
     const responseBody = unwrapped.getResponse();
     let message = unwrapped.message;
