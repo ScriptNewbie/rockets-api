@@ -44,13 +44,19 @@ export interface SyncStateUpsert {
  */
 @Injectable()
 export class IndexRepository {
-  private writeQueue: Promise<void> = Promise.resolve();
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(@InjectDrizzle() private readonly db: DrizzleDb) {}
 
-  private runSerializedWrite<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.writeQueue.then(work, work);
-    this.writeQueue = run.then(
+  /**
+   * Serializes every DB operation, reads included. Writes use transactions that span awaits,
+   * and on a single-connection client (in-memory/embedded libsql) any read issued while a
+   * transaction is open fails with TRANSACTION_ACTIVE. Index queries are tiny, so a single
+   * queue costs nothing noticeable.
+   */
+  private runSerialized<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work, work);
+    this.queue = run.then(
       () => undefined,
       () => undefined,
     );
@@ -66,16 +72,18 @@ export class IndexRepository {
       return null;
     }
 
-    const [row] = await this.db
-      .select({ entityId: entitySlugs.entityId })
-      .from(entitySlugs)
-      .where(
-        and(
-          eq(entitySlugs.entityType, entityType),
-          eq(entitySlugs.slug, normalizedSlug),
-        ),
-      )
-      .limit(1);
+    const [row] = await this.runSerialized(() =>
+      this.db
+        .select({ entityId: entitySlugs.entityId })
+        .from(entitySlugs)
+        .where(
+          and(
+            eq(entitySlugs.entityType, entityType),
+            eq(entitySlugs.slug, normalizedSlug),
+          ),
+        )
+        .limit(1),
+    );
 
     return row?.entityId ?? null;
   }
@@ -84,16 +92,18 @@ export class IndexRepository {
     entityType: IndexedEntityType,
     entityId: number,
   ): Promise<string | null> {
-    const [row] = await this.db
-      .select({ slug: entitySlugs.slug })
-      .from(entitySlugs)
-      .where(
-        and(
-          eq(entitySlugs.entityType, entityType),
-          eq(entitySlugs.entityId, entityId),
-        ),
-      )
-      .limit(1);
+    const [row] = await this.runSerialized(() =>
+      this.db
+        .select({ slug: entitySlugs.slug })
+        .from(entitySlugs)
+        .where(
+          and(
+            eq(entitySlugs.entityType, entityType),
+            eq(entitySlugs.entityId, entityId),
+          ),
+        )
+        .limit(1),
+    );
 
     return row?.slug ?? null;
   }
@@ -110,15 +120,17 @@ export class IndexRepository {
       return result;
     }
 
-    const rows = await this.db
-      .select({ entityId: entitySlugs.entityId, slug: entitySlugs.slug })
-      .from(entitySlugs)
-      .where(
-        and(
-          eq(entitySlugs.entityType, entityType),
-          inArray(entitySlugs.entityId, uniqueIds),
+    const rows = await this.runSerialized(() =>
+      this.db
+        .select({ entityId: entitySlugs.entityId, slug: entitySlugs.slug })
+        .from(entitySlugs)
+        .where(
+          and(
+            eq(entitySlugs.entityType, entityType),
+            inArray(entitySlugs.entityId, uniqueIds),
+          ),
         ),
-      );
+    );
 
     for (const row of rows) {
       result.set(row.entityId, row.slug);
@@ -160,7 +172,7 @@ export class IndexRepository {
       return;
     }
 
-    return this.runSerializedWrite(() =>
+    return this.runSerialized(() =>
       this.db.transaction(async (tx) => {
         for (const entry of deduped.values()) {
           const [currentById] = await tx
@@ -285,7 +297,7 @@ export class IndexRepository {
     entityType: IndexedEntityType,
     entityId: number,
   ): Promise<void> {
-    await this.runSerializedWrite(() =>
+    await this.runSerialized(() =>
       this.db
         .delete(entitySlugs)
         .where(
@@ -298,16 +310,20 @@ export class IndexRepository {
   }
 
   async findLaunchSlugById(id: number): Promise<string | null> {
-    const [row] = await this.db
-      .select({ slug: launchIndex.slug })
-      .from(launchIndex)
-      .where(eq(launchIndex.id, id))
-      .limit(1);
+    const [row] = await this.runSerialized(() =>
+      this.db
+        .select({ slug: launchIndex.slug })
+        .from(launchIndex)
+        .where(eq(launchIndex.id, id))
+        .limit(1),
+    );
 
     return row?.slug ?? null;
   }
 
-  async upsertLaunchIndex(entries: readonly LaunchIndexUpsert[]): Promise<void> {
+  async upsertLaunchIndex(
+    entries: readonly LaunchIndexUpsert[],
+  ): Promise<void> {
     if (entries.length === 0) {
       return;
     }
@@ -332,7 +348,7 @@ export class IndexRepository {
       return;
     }
 
-    return this.runSerializedWrite(() =>
+    return this.runSerialized(() =>
       this.db.transaction(async (tx) => {
         for (const entry of deduped.values()) {
           await tx
@@ -359,7 +375,7 @@ export class IndexRepository {
   }
 
   async deleteLaunchIndex(id: number): Promise<void> {
-    await this.runSerializedWrite(() =>
+    await this.runSerialized(() =>
       this.db.delete(launchIndex).where(eq(launchIndex.id, id)),
     );
   }
@@ -372,11 +388,13 @@ export class IndexRepository {
     complete: boolean;
     startedAt: number | null;
   } | null> {
-    const [row]: IndexSyncStateRow[] = await this.db
-      .select()
-      .from(indexSyncState)
-      .where(eq(indexSyncState.scope, scope))
-      .limit(1);
+    const [row]: IndexSyncStateRow[] = await this.runSerialized(() =>
+      this.db
+        .select()
+        .from(indexSyncState)
+        .where(eq(indexSyncState.scope, scope))
+        .limit(1),
+    );
 
     if (!row) {
       return null;
@@ -393,7 +411,7 @@ export class IndexRepository {
   }
 
   async upsertSyncState(state: SyncStateUpsert): Promise<void> {
-    await this.runSerializedWrite(() =>
+    await this.runSerialized(() =>
       this.db
         .insert(indexSyncState)
         .values({
@@ -418,7 +436,9 @@ export class IndexRepository {
   }
 
   async ping(): Promise<boolean> {
-    const rows = await this.db.all<{ ok: number }>(sql`SELECT 1 AS ok`);
+    const rows = await this.runSerialized(() =>
+      this.db.all<{ ok: number }>(sql`SELECT 1 AS ok`),
+    );
     return rows.length > 0;
   }
 }
