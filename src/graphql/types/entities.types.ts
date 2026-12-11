@@ -252,7 +252,10 @@ export class LaunchModel {
   @Field(() => Boolean)
   suborbital: boolean;
 
-  @Field(() => Boolean)
+  @Field(() => Boolean, {
+    description:
+      'True once the scheduled launch time has passed (or a result is recorded). A scrubbed or delayed launch can read true until upstream reschedules it; use `result` for a confirmed outcome.',
+  })
   hasLaunched: boolean;
 
   @Field(() => LaunchTimingModel)

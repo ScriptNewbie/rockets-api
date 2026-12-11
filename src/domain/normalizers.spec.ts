@@ -371,4 +371,49 @@ describe('domain normalizers', () => {
     expect(launch.timing.sortDate).toBeNull();
     expect(launch.hasLaunched).toBe(false);
   });
+
+  it('marks hasLaunched=true when upstream recorded a result even without a sort_date', () => {
+    const launch = normalizeLaunch({
+      id: 7000,
+      cospar_id: null,
+      sort_date: '',
+      name: 'TBD Mission',
+      provider: { id: 1, name: 'SpaceX', slug: 'spacex' },
+      vehicle: { id: 1, name: 'Falcon 9', company_id: 1, slug: 'falcon-9' },
+      pad: {
+        id: 1,
+        name: 'SLC-4E',
+        location: {
+          id: 60,
+          name: 'Vandenberg SFB',
+          state: 'CA',
+          statename: 'California',
+          country: 'United States',
+          slug: 'vandenberg-sfb',
+        },
+      },
+      missions: [],
+      mission_description: null,
+      launch_description: null,
+      win_open: null,
+      t0: null,
+      win_close: null,
+      est_date: null,
+      date_str: null,
+      tags: [],
+      slug: 'tbd-mission',
+      weather_summary: null,
+      weather_temp: null,
+      weather_icon: null,
+      weather_updated: null,
+      quicktext: null,
+      media: [],
+      result: 1,
+      suborbital: false,
+      modified: null,
+    });
+
+    expect(launch.result).toBe(LaunchResult.SUCCESS);
+    expect(launch.hasLaunched).toBe(true);
+  });
 });

@@ -47,6 +47,10 @@ type EstimatedDate {
 
 type Launch {
   cosparId: String
+
+  """
+  True once the scheduled launch time has passed (or a result is recorded). A scrubbed or delayed launch can read true until upstream reschedules it; use `result` for a confirmed outcome.
+  """
   hasLaunched: Boolean!
   id: Int!
   launchDescription: String

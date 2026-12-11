@@ -459,6 +459,7 @@ export function normalizeLaunch(
   };
 
   const padFullName = `${raw.pad.name}, ${raw.pad.location.name}`;
+  const result = normalizeLaunchResult(raw.result);
 
   return {
     id: raw.id,
@@ -466,9 +467,13 @@ export function normalizeLaunch(
     name: raw.name,
     url: `https://www.rocketlaunch.live/launch/${raw.slug}`,
     cosparId: normalizeNonEmptyString(raw.cospar_id),
-    result: normalizeLaunchResult(raw.result),
+    result,
     suborbital: Boolean(raw.suborbital),
-    hasLaunched: sortTimestamp !== null ? sortTimestamp * 1000 <= nowMs : false,
+    // Scheduled time passed, or upstream already recorded an outcome. Not a confirmation of
+    // lift-off: a scrub reads true until upstream moves sort_date (see README).
+    hasLaunched:
+      result !== LaunchResult.NOT_SET ||
+      (sortTimestamp !== null && sortTimestamp * 1000 <= nowMs),
     timing: {
       sortTimestamp,
       sortDate,
