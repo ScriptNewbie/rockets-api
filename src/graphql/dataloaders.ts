@@ -25,6 +25,25 @@ export interface LaunchLoaderKey {
   hintName?: string;
 }
 
+const LOADER_CONCURRENCY = 4;
+
+/**
+ * Runs a DataLoader batch where each key settles independently: a failing key resolves to its
+ * own Error (which DataLoader rejects for that key only) instead of rejecting the whole batch.
+ */
+function loadEach<K, V>(
+  keys: readonly K[],
+  worker: (key: K) => Promise<V>,
+): Promise<(V | Error)[]> {
+  return mapWithConcurrency(keys, LOADER_CONCURRENCY, async (key) => {
+    try {
+      return await worker(key);
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  });
+}
+
 export interface RequestDataLoaders {
   companyById: DataLoader<number, Company | null>;
   vehicleById: DataLoader<number, Vehicle | null>;
@@ -64,38 +83,38 @@ export class DataLoaderFactory {
 
     return {
       companyById: new DataLoader<number, Company | null>((ids) =>
-        mapWithConcurrency(ids, 4, (id) =>
+        loadEach(ids, (id) =>
           this.companiesService.findById(id, requireKey()),
         ),
       ),
       vehicleById: new DataLoader<number, Vehicle | null>((ids) =>
-        mapWithConcurrency(ids, 4, (id) =>
+        loadEach(ids, (id) =>
           this.vehiclesService.findById(id, requireKey()),
         ),
       ),
       locationById: new DataLoader<number, Location | null>((ids) =>
-        mapWithConcurrency(ids, 4, (id) =>
+        loadEach(ids, (id) =>
           this.locationsService.findById(id, requireKey()),
         ),
       ),
       padById: new DataLoader<number, Pad | null>((ids) =>
-        mapWithConcurrency(ids, 4, (id) =>
+        loadEach(ids, (id) =>
           this.padsService.findById(id, requireKey()),
         ),
       ),
       missionById: new DataLoader<number, Mission | null>((ids) =>
-        mapWithConcurrency(ids, 4, (id) =>
+        loadEach(ids, (id) =>
           this.missionsService.findById(id, requireKey()),
         ),
       ),
       tagById: new DataLoader<number, Tag | null>((ids) =>
-        mapWithConcurrency(ids, 4, (id) =>
+        loadEach(ids, (id) =>
           this.tagsService.findById(id, requireKey()),
         ),
       ),
       launchById: new DataLoader<LaunchLoaderKey, Launch | null, number>(
         (keys) =>
-          mapWithConcurrency(keys, 4, (key) =>
+          loadEach(keys, (key) =>
             this.launchesService.findById(key.id, requireKey(), {
               hintName: key.hintName,
             }),
