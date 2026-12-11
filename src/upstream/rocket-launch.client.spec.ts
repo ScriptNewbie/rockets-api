@@ -607,6 +607,51 @@ describe('RocketLaunchClient', () => {
       }
     });
 
+    it('does not retry or record 200 soft-error responses against the shared breaker', async () => {
+      const { client, close } = await createResilientClient();
+      try {
+        const softErrorMock = vi.fn().mockImplementation(() =>
+          Promise.resolve(
+            new Response(JSON.stringify({ errors: ['Something odd'] }), {
+              status: 200,
+            }),
+          ),
+        );
+        globalThis.fetch = softErrorMock as typeof fetch;
+
+        for (let i = 0; i < 8; i += 1) {
+          await expect(
+            client.fetchEntity('vehicles', {}, 'odd-caller'),
+          ).rejects.toMatchObject({
+            response: { statusCode: 502, code: 'UPSTREAM_ERROR' },
+          });
+        }
+        expect(softErrorMock).toHaveBeenCalledTimes(8);
+
+        globalThis.fetch = vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              valid_auth: true,
+              count: 1,
+              limit: 1,
+              total: 1,
+              last_page: 1,
+              result: [{ id: 1, name: 'Falcon 9' }],
+            }),
+            { status: 200 },
+          ),
+        ) as typeof fetch;
+        const ok = await client.fetchEntity<{ id: number }>(
+          'vehicles',
+          { limit: 1 },
+          'other-caller',
+        );
+        expect(ok.result[0].id).toBe(1);
+      } finally {
+        await close();
+      }
+    });
+
     it('retries 5xx HTML responses and rejects 403 HTML without retrying or opening the breaker', async () => {
       const { client, close } = await createResilientClient();
       try {

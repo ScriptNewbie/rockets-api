@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  isClientError,
   ResilienceError,
   ResilienceService,
   type ResiliencePolicy,
@@ -16,7 +17,7 @@ import {
 } from '@nestjs/resilience';
 import { getAppConfig } from '../config/app.config.js';
 import { currentUpstreamCallBudget } from './upstream-call-budget.js';
-import { UpstreamHttpError } from './upstream.errors.js';
+import { UpstreamHttpError, UpstreamRequestError } from './upstream.errors.js';
 import {
   UPSTREAM_ENDPOINTS,
   type UpstreamEndpoint,
@@ -36,6 +37,11 @@ export function getUpstreamPresetName(endpoint: UpstreamEndpoint): string {
  * Clones a base resilience preset across every RocketLaunch.Live upstream endpoint
  * so each endpoint has an isolated circuit breaker.
  */
+/** Upstream-health failures only: not client errors, not per-request 200 rejections. */
+function isUpstreamFailure(error: unknown): boolean {
+  return !isClientError(error) && !(error instanceof UpstreamRequestError);
+}
+
 export function buildUpstreamResiliencePresets(
   preset: ResiliencePreset,
 ): Record<string, ResiliencePreset> {
@@ -44,10 +50,15 @@ export function buildUpstreamResiliencePresets(
     presets[getUpstreamPresetName(endpoint)] = {
       ...preset,
       ...(typeof preset.retry === 'object'
-        ? { retry: { ...preset.retry } }
+        ? { retry: { retryIf: isUpstreamFailure, ...preset.retry } }
         : {}),
       ...(typeof preset.circuitBreaker === 'object'
-        ? { circuitBreaker: { ...preset.circuitBreaker } }
+        ? {
+            circuitBreaker: {
+              recordIf: isUpstreamFailure,
+              ...preset.circuitBreaker,
+            },
+          }
         : {}),
     };
   }
@@ -287,7 +298,7 @@ export class RocketLaunchClient {
         throw new BadRequestException(joined);
       }
       if (!Array.isArray(envelope.result)) {
-        throw new BadGatewayException({
+        throw new UpstreamRequestError({
           statusCode: HttpStatus.BAD_GATEWAY,
           code: 'UPSTREAM_ERROR',
           message: joined,
@@ -296,7 +307,7 @@ export class RocketLaunchClient {
     }
 
     if (!Array.isArray(envelope.result)) {
-      throw new BadGatewayException({
+      throw new UpstreamRequestError({
         statusCode: HttpStatus.BAD_GATEWAY,
         code: 'UPSTREAM_INVALID_RESPONSE',
         message: `RocketLaunch.Live /${endpoint} response did not contain a result array.`,
