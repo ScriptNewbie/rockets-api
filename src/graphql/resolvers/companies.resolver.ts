@@ -118,7 +118,11 @@ export class CompaniesResolver {
     return hydrated?.country ?? null;
   }
 
-  @ResolveField(() => PaginatedVehiclesModel)
+  @ResolveField(() => PaginatedVehiclesModel, {
+    nullable: true,
+    description:
+      'Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.',
+  })
   vehicles(
     @Parent() company: CompanySummary,
     @Args('page', { type: () => Int, nullable: true })
@@ -137,7 +141,11 @@ export class CompaniesResolver {
     );
   }
 
-  @ResolveField(() => PaginatedLaunchesModel)
+  @ResolveField(() => PaginatedLaunchesModel, {
+    nullable: true,
+    description:
+      'Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.',
+  })
   launches(
     @Parent() company: CompanySummary,
     @Args('filter', { type: () => LaunchesFilterInput, nullable: true })

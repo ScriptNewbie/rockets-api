@@ -71,7 +71,11 @@ export class PadsResolver {
     );
   }
 
-  @ResolveField(() => PaginatedLaunchesModel)
+  @ResolveField(() => PaginatedLaunchesModel, {
+    nullable: true,
+    description:
+      'Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.',
+  })
   launches(
     @Parent() pad: Pad,
     @Args('filter', { type: () => LaunchesFilterInput, nullable: true })

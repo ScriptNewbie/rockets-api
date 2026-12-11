@@ -115,7 +115,11 @@ export class LocationsResolver {
     return hydrated?.pads ?? [];
   }
 
-  @ResolveField(() => PaginatedLaunchesModel)
+  @ResolveField(() => PaginatedLaunchesModel, {
+    nullable: true,
+    description:
+      'Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.',
+  })
   launches(
     @Parent() location: LocationSummary,
     @Args('filter', { type: () => LaunchesFilterInput, nullable: true })

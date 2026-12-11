@@ -14,10 +14,18 @@ type Company {
   active: Boolean
   country: Country
   id: Int!
-  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+
+  """
+  Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.
+  """
+  launches(filter: LaunchesFilterInput): PaginatedLaunches
   name: String!
   slug: String!
-  vehicles(limit: Int, page: Int): PaginatedVehicles!
+
+  """
+  Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.
+  """
+  vehicles(limit: Int, page: Int): PaginatedVehicles
 }
 
 type Coordinates {
@@ -139,7 +147,11 @@ type Location {
   coordinates: Coordinates
   country: Country
   id: Int!
-  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+
+  """
+  Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.
+  """
+  launches(filter: LaunchesFilterInput): PaginatedLaunches
   name: String!
   pads: [PadRef!]!
   slug: String!
@@ -181,7 +193,11 @@ input MissionsFilterInput {
 type Pad {
   fullName: String!
   id: Int!
-  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+
+  """
+  Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.
+  """
+  launches(filter: LaunchesFilterInput): PaginatedLaunches
   location: Location!
   name: String!
   slug: String!
@@ -313,7 +329,11 @@ enum SortDirection {
 
 type Tag {
   id: Int!
-  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+
+  """
+  Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.
+  """
+  launches(filter: LaunchesFilterInput): PaginatedLaunches
   slug: String!
   text: String!
 }
@@ -328,7 +348,11 @@ type Vehicle {
   company: Company
   companyId: Int
   id: Int!
-  launches(filter: LaunchesFilterInput): PaginatedLaunches!
+
+  """
+  Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.
+  """
+  launches(filter: LaunchesFilterInput): PaginatedLaunches
   name: String!
   slug: String!
 }

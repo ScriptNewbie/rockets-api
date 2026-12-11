@@ -91,7 +91,11 @@ export class VehiclesResolver {
     return null;
   }
 
-  @ResolveField(() => PaginatedLaunchesModel)
+  @ResolveField(() => PaginatedLaunchesModel, {
+    nullable: true,
+    description:
+      'Null (with an error) when this nested list cannot be fetched, e.g. once the request exceeds its upstream call budget.',
+  })
   launches(
     @Parent() vehicle: Vehicle,
     @Args('filter', { type: () => LaunchesFilterInput, nullable: true })
