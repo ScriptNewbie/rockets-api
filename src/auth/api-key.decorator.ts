@@ -1,10 +1,6 @@
-import {
-  createParamDecorator,
-  ExecutionContext,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { createParamDecorator, ExecutionContext } from '@nestjs/common';
 import { GqlExecutionContext, type GqlContextType } from '@nestjs/graphql';
-import { extractApiKeyFromHeaders } from './api-key.util.js';
+import { requireApiKey } from './api-key.util.js';
 import type { AuthenticatedRequest } from './api-key.guard.js';
 
 /**
@@ -19,13 +15,6 @@ export const ApiKey = createParamDecorator(
           }>()?.req
         : context.switchToHttp().getRequest<AuthenticatedRequest>();
 
-    const key =
-      request?.rocketApiKey ?? extractApiKeyFromHeaders(request?.headers ?? {});
-    if (!key) {
-      throw new UnauthorizedException(
-        'Missing RocketLaunch.Live API key. Pass Authorization: Bearer <key> or X-API-Key: <key>.',
-      );
-    }
-    return key;
+    return requireApiKey(request);
   },
 );

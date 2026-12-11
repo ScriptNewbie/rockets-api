@@ -1,12 +1,7 @@
-import {
-  CanActivate,
-  ExecutionContext,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { GqlExecutionContext, type GqlContextType } from '@nestjs/graphql';
-import { extractApiKeyFromHeaders, type HeaderMap } from './api-key.util.js';
+import { requireApiKey, type HeaderMap } from './api-key.util.js';
 import { IS_PUBLIC_KEY } from './public.decorator.js';
 
 export interface AuthenticatedRequest {
@@ -32,14 +27,7 @@ export class ApiKeyGuard implements CanActivate {
     }
 
     const request = this.extractRequest(context);
-    const key = request?.rocketApiKey ?? extractApiKeyFromHeaders(request?.headers ?? {});
-
-    if (!key) {
-      throw new UnauthorizedException(
-        'Missing RocketLaunch.Live API key. Pass Authorization: Bearer <key> or X-API-Key: <key>.',
-      );
-    }
-
+    const key = requireApiKey(request);
     if (request) {
       request.rocketApiKey = key;
     }

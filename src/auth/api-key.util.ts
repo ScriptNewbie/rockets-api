@@ -1,3 +1,5 @@
+import { UnauthorizedException } from '@nestjs/common';
+
 export type HeaderMap = Record<string, string | string[] | undefined>;
 
 function readHeader(headers: HeaderMap, name: string): string | undefined {
@@ -37,4 +39,22 @@ export function extractApiKeyFromHeaders(headers: HeaderMap): string | null {
   }
 
   return null;
+}
+
+export const MISSING_API_KEY_MESSAGE =
+  'Missing RocketLaunch.Live API key. Pass Authorization: Bearer <key> or X-API-Key: <key>.';
+
+/**
+ * Returns the caller's passthrough key (cached on the request by ApiKeyGuard, or read from
+ * headers), throwing 401 when none was supplied.
+ */
+export function requireApiKey(
+  request: { headers?: HeaderMap; rocketApiKey?: string } | undefined,
+): string {
+  const key =
+    request?.rocketApiKey ?? extractApiKeyFromHeaders(request?.headers ?? {});
+  if (!key) {
+    throw new UnauthorizedException(MISSING_API_KEY_MESSAGE);
+  }
+  return key;
 }

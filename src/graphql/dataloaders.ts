@@ -1,13 +1,8 @@
-import {
-  BadRequestException,
-  HttpStatus,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import DataLoader from 'dataloader';
 import type { AuthenticatedRequest } from '../auth/api-key.guard.js';
-import { extractApiKeyFromHeaders } from '../auth/api-key.util.js';
+import { requireApiKey } from '../auth/api-key.util.js';
 import { mapWithConcurrency } from '../common/async-batch.util.js';
 import { getAppConfig } from '../config/app.config.js';
 import type {
@@ -102,16 +97,7 @@ export class DataLoaderFactory {
   ) {}
 
   createForRequest(req?: AuthenticatedRequest): RequestDataLoaders {
-    const requireKey = (): string => {
-      const key =
-        req?.rocketApiKey ?? extractApiKeyFromHeaders(req?.headers ?? {});
-      if (!key) {
-        throw new UnauthorizedException(
-          'Missing RocketLaunch.Live API key. Pass Authorization: Bearer <key> or X-API-Key: <key>.',
-        );
-      }
-      return key;
-    };
+    const requireKey = (): string => requireApiKey(req);
     const budget = new LookupBudget(
       getAppConfig(this.configService).graphqlMaxNestedLookups,
     );
