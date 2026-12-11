@@ -343,8 +343,11 @@ describe('REST v1 API (e2e)', () => {
         .set('Authorization', 'Bearer separate-caller-key')
         .expect(401);
 
-      // /health is annotated with @SkipThrottle()
-      await request(throttledApp.getHttpServer()).get('/health').expect(200);
+      // /health skips both the per-caller and the per-IP bucket (IP limit here is 6),
+      // so uptime monitors sharing an IP never see 429s.
+      for (let i = 0; i < 8; i += 1) {
+        await request(throttledApp.getHttpServer()).get('/health').expect(200);
+      }
     } finally {
       await throttledApp?.close();
     }

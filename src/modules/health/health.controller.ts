@@ -7,7 +7,7 @@ import { IndexDbHealthIndicator } from './index-db.health.js';
 
 @ApiTags('Health')
 @Public()
-@SkipThrottle()
+@SkipThrottle({ default: true, ip: true })
 @Controller('health')
 export class HealthController {
   constructor(
