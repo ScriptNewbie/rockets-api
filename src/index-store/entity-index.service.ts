@@ -252,6 +252,20 @@ export class EntityIndexService {
       return existingId;
     }
 
+    // Companies support direct upstream `?slug=` lookup in a single request.
+    if (entityType === 'company') {
+      const direct = await this.upstreamClient.fetchEntity<UpstreamCompany>(
+        'companies',
+        { slug: normalizedSlug },
+        apiKey,
+      );
+      await this.recordCompanies(direct.result);
+      const exact = direct.result.find(
+        (company) => company.slug.toLowerCase() === normalizedSlug,
+      );
+      return exact?.id ?? null;
+    }
+
     const { entityIndexTtlMs } = getAppConfig(this.configService);
     const syncState = await this.repository.getSyncState(entityType);
     const isFresh =
