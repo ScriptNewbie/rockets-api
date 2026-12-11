@@ -1,10 +1,16 @@
-import { buildSchema, GraphQLError, getOperationAST, parse, validate } from 'graphql';
+import {
+  buildSchema,
+  type DocumentNode,
+  GraphQLError,
+  getOperationAST,
+  parse,
+  validate,
+} from 'graphql';
 import type { GraphQLContext } from './graphql.context.js';
 import {
   calculateOperationComplexity,
   createMaxAliasesRule,
   createMaxComplexityPlugin,
-  createMaxComplexityRule,
   createMaxDepthRule,
 } from './validation-rules.js';
 
@@ -76,6 +82,33 @@ const testSchema = buildSchema(`
   }
 `);
 
+/**
+ * Runs the production complexity check (the Apollo plugin) and returns the errors it raises.
+ */
+async function complexityErrors(
+  document: DocumentNode,
+  maxComplexity: number,
+  variables?: Record<string, unknown>,
+): Promise<GraphQLError[]> {
+  const listener = await createMaxComplexityPlugin(maxComplexity)
+    .requestDidStart!({} as never);
+  try {
+    await listener!.didResolveOperation!({
+      schema: testSchema,
+      document,
+      operation: getOperationAST(document, null)!,
+      request: { variables },
+      contextValue: {} as GraphQLContext,
+    } as never);
+    return [];
+  } catch (error) {
+    if (error instanceof GraphQLError) {
+      return [error];
+    }
+    throw error;
+  }
+}
+
 describe('GraphQL validation rules', () => {
   it('enforces max query depth including inline fragments and named fragments while bypassing introspection', () => {
     const deepQuery = parse(`
@@ -146,7 +179,7 @@ describe('GraphQL validation rules', () => {
     ).toHaveLength(0);
   });
 
-  it('guards against cyclic fragment spreads without infinite recursion', () => {
+  it('guards against cyclic fragment spreads without infinite recursion', async () => {
     const cyclicDoc = parse(`
       fragment A on Company {
         ...B
@@ -167,9 +200,9 @@ describe('GraphQL validation rules', () => {
       validate(testSchema, cyclicDoc, [
         createMaxDepthRule(6),
         createMaxAliasesRule(15),
-        createMaxComplexityRule(150),
       ]),
     ).toHaveLength(0);
+    expect(await complexityErrors(cyclicDoc, 150)).toHaveLength(0);
   });
 
   it('enforces max aliases and skips introspection aliases', () => {
@@ -187,7 +220,9 @@ describe('GraphQL validation rules', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0].extensions.code).toBe('BAD_USER_INPUT');
 
-    const okErrors = validate(testSchema, aliasedDoc, [createMaxAliasesRule(4)]);
+    const okErrors = validate(testSchema, aliasedDoc, [
+      createMaxAliasesRule(4),
+    ]);
     expect(okErrors).toHaveLength(0);
   });
 
@@ -202,9 +237,7 @@ describe('GraphQL validation rules', () => {
         }
       }
     `);
-    expect(
-      validate(testSchema, lowLimitDoc, [createMaxComplexityRule(20)]),
-    ).toHaveLength(0);
+    expect(await complexityErrors(lowLimitDoc, 20)).toHaveLength(0);
 
     // Omitting limit defaults to 25: one nested launches copy scores 134 (> 100), two copies score 268 (> 150).
     const singleNestedDefaultDoc = parse(`
@@ -224,7 +257,11 @@ describe('GraphQL validation rules', () => {
     `);
     const singleOp = getOperationAST(singleNestedDefaultDoc, null)!;
     expect(
-      calculateOperationComplexity(testSchema, singleNestedDefaultDoc, singleOp),
+      calculateOperationComplexity(
+        testSchema,
+        singleNestedDefaultDoc,
+        singleOp,
+      ),
     ).toBe(134);
 
     const twoAliasesDefaultDoc = parse(`
@@ -253,9 +290,7 @@ describe('GraphQL validation rules', () => {
         }
       }
     `);
-    expect(
-      validate(testSchema, twoAliasesDefaultDoc, [createMaxComplexityRule(150)]),
-    ).toHaveLength(1);
+    expect(await complexityErrors(twoAliasesDefaultDoc, 150)).toHaveLength(1);
 
     // Variable-driven limits are scored accurately by createMaxComplexityPlugin
     const variableFilterDoc = parse(`
@@ -337,11 +372,9 @@ describe('GraphQL validation rules', () => {
         }
       }
     `);
-    expect(
-      validate(testSchema, tagLaunchAmplificationDoc, [
-        createMaxComplexityRule(150),
-      ]),
-    ).toHaveLength(1);
+    expect(await complexityErrors(tagLaunchAmplificationDoc, 150)).toHaveLength(
+      1,
+    );
 
     // README-style hydrated launches(limit: 25) stays within default complexity budget (150)
     const readmeQueryDoc = parse(`
@@ -381,8 +414,6 @@ describe('GraphQL validation rules', () => {
     expect(
       calculateOperationComplexity(testSchema, readmeQueryDoc, readmeOp),
     ).toBeLessThanOrEqual(150);
-    expect(
-      validate(testSchema, readmeQueryDoc, [createMaxComplexityRule(150)]),
-    ).toHaveLength(0);
+    expect(await complexityErrors(readmeQueryDoc, 150)).toHaveLength(0);
   });
 });

@@ -373,7 +373,9 @@ function calculateSelectionComplexity(
           fieldCost = 5;
           childFactor = 1;
         }
-      } else if (NESTED_COLLECTION_PARENTS.get(parentTypeName)?.has(fieldName)) {
+      } else if (
+        NESTED_COLLECTION_PARENTS.get(parentTypeName)?.has(fieldName)
+      ) {
         fieldCost = parentFactor * 5;
         childFactor =
           parentFactor * extractEffectiveLimit(selection, operation, variables);
@@ -428,8 +430,7 @@ function calculateSelectionComplexity(
         continue;
       }
       const fragmentType = schema.getType(fragment.typeCondition.name.value) as
-        | GraphQLOutputType
-        | undefined;
+        GraphQLOutputType | undefined;
       const nextVisited = new Set(visitedFragments);
       nextVisited.add(fragmentName);
       total += calculateSelectionComplexity(
@@ -561,33 +562,4 @@ export function createMaxComplexityPlugin(
       };
     },
   };
-}
-
-/**
- * Limits estimated resolver complexity per GraphQL operation during static GraphQL validation.
- */
-export function createMaxComplexityRule(
-  maxComplexity: number,
-): ValidationRule {
-  return (context: ValidationContext) => ({
-    OperationDefinition(operation) {
-      const complexity = calculateOperationComplexity(
-        context.getSchema(),
-        context.getDocument(),
-        operation,
-        undefined,
-      );
-      if (complexity > maxComplexity) {
-        context.reportError(
-          new GraphQLError(
-            `Query complexity of ${complexity} exceeds the maximum allowed complexity of ${maxComplexity}.`,
-            {
-              nodes: [operation],
-              extensions: { code: 'BAD_USER_INPUT' },
-            },
-          ),
-        );
-      }
-    },
-  });
 }
