@@ -10,6 +10,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { ApiKeyGuard } from './auth/api-key.guard.js';
 import { AppThrottlerGuard } from './auth/app-throttler.guard.js';
 import { GraphQLThrottleMiddleware } from './auth/graphql-throttle.middleware.js';
+import { GraphQLUpstreamBudgetMiddleware } from './graphql/upstream-budget.middleware.js';
 import { getAppConfig, loadAppConfig } from './config/app.config.js';
 import { DatabaseModule } from './database/database.module.js';
 import { RocketsGraphQLModule } from './graphql/graphql.module.js';
@@ -100,6 +101,9 @@ import { UpstreamModule } from './upstream/upstream.module.js';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(GraphQLThrottleMiddleware).forRoutes('graphql');
+    // Throttle first, then open the per-request upstream call budget for execution.
+    consumer
+      .apply(GraphQLThrottleMiddleware, GraphQLUpstreamBudgetMiddleware)
+      .forRoutes('graphql');
   }
 }

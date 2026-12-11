@@ -67,12 +67,12 @@ export const appConfigSchema = z
       .min(10)
       .max(5000)
       .default(150),
-    graphqlMaxNestedLookups: z.coerce
+    graphqlMaxUpstreamCalls: z.coerce
       .number()
       .int()
       .min(1)
       .max(1000)
-      .default(50),
+      .default(60),
     writeGraphqlSchema: booleanEnvSchema.default(false),
     enableDocs: booleanEnvSchema.optional(),
     enableGraphiql: booleanEnvSchema.optional(),
@@ -120,7 +120,7 @@ export function loadAppConfig(): { [APP_CONFIG_KEY]: AppConfig } {
     graphqlMaxDepth: process.env.GRAPHQL_MAX_DEPTH,
     graphqlMaxAliases: process.env.GRAPHQL_MAX_ALIASES,
     graphqlMaxComplexity: process.env.GRAPHQL_MAX_COMPLEXITY,
-    graphqlMaxNestedLookups: process.env.GRAPHQL_MAX_NESTED_LOOKUPS,
+    graphqlMaxUpstreamCalls: process.env.GRAPHQL_MAX_UPSTREAM_CALLS,
     writeGraphqlSchema: process.env.WRITE_GRAPHQL_SCHEMA,
     enableDocs: process.env.ENABLE_DOCS?.trim() || undefined,
     enableGraphiql: process.env.ENABLE_GRAPHIQL?.trim() || undefined,

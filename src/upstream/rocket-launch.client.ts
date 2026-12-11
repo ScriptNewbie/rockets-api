@@ -15,6 +15,7 @@ import {
   type ResiliencePreset,
 } from '@nestjs/resilience';
 import { getAppConfig } from '../config/app.config.js';
+import { currentUpstreamCallBudget } from './upstream-call-budget.js';
 import { UpstreamHttpError } from './upstream.errors.js';
 import {
   UPSTREAM_ENDPOINTS,
@@ -78,12 +79,28 @@ export class RocketLaunchClient {
   /**
    * Executes a resilient GET request against a RocketLaunch.Live JSON endpoint using the caller's API key.
    */
-  async fetchEntity<T>(
+  fetchEntity<T>(
     endpoint: UpstreamEndpoint,
     params: UpstreamQueryParams,
     apiKey: string,
   ): Promise<UpstreamEnvelope<T>> {
     const url = this.buildUrl(endpoint, params);
+    const budget = currentUpstreamCallBudget();
+    if (!budget) {
+      return this.fetchUrl<T>(endpoint, url, apiKey);
+    }
+    // GraphQL requests: charge each distinct call against the request's budget and
+    // serve identical calls (e.g. 25x the same provider_id list) once.
+    return budget.dedupe(`${apiKey}\n${url}`, () =>
+      this.fetchUrl<T>(endpoint, url, apiKey),
+    );
+  }
+
+  private async fetchUrl<T>(
+    endpoint: UpstreamEndpoint,
+    url: string,
+    apiKey: string,
+  ): Promise<UpstreamEnvelope<T>> {
     const policy = this.policies.get(endpoint)!;
 
     try {

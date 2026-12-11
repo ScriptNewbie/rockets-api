@@ -19,6 +19,7 @@ import {
   buildUpstreamResiliencePresets,
   RocketLaunchClient,
 } from './rocket-launch.client.js';
+import { runWithUpstreamCallBudget } from './upstream-call-budget.js';
 
 describe('RocketLaunchClient', () => {
   const originalFetch = globalThis.fetch;
@@ -82,6 +83,41 @@ describe('RocketLaunchClient', () => {
     const headers = init.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer caller-api-key');
     expect(headers.Accept).toBeUndefined();
+  });
+
+  it('charges every distinct upstream call against the request budget and dedupes identical ones', async () => {
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            valid_auth: true,
+            count: 0,
+            limit: 25,
+            total: 0,
+            last_page: 1,
+            result: [],
+          }),
+          { status: 200 },
+        ),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+    const client = createClient();
+
+    await runWithUpstreamCallBudget(2, async () => {
+      await client.fetchEntity('launches', { page: 1 }, 'k');
+      await client.fetchEntity('launches', { page: 1 }, 'k');
+      await client.fetchEntity('launches', { page: 2 }, 'k');
+      await expect(
+        client.fetchEntity('launches', { page: 3 }, 'k'),
+      ).rejects.toMatchObject({
+        response: { code: 'UPSTREAM_CALL_LIMIT_EXCEEDED' },
+      });
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Outside a GraphQL request (REST), no budget applies.
+    await client.fetchEntity('launches', { page: 3 }, 'k');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('parses real flat /launches payloads cleanly', async () => {

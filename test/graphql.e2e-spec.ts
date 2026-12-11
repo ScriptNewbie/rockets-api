@@ -741,29 +741,39 @@ describe('GraphQL API (e2e)', () => {
     expect(typeof malformedJsonRes.body.errors[0].message).toBe('string');
   });
 
-  it('caps per-request nested lookups for embedded lists whose length the complexity rule cannot see', async () => {
-    const rideshare = {
-      ...MOCK_LAUNCHES[MOCK_LAUNCHES.length - 1],
-      missions: Array.from({ length: 80 }, (_, i) => ({
-        id: 50_000 + i,
-        name: `Payload ${i}`,
-        description: null,
-      })),
-    };
-    mockUpstream.setEndpointOverride('launches', (_query, _req, res) => {
+  function overrideLaunchList(
+    build: (query: Record<string, string>) => unknown[],
+  ): void {
+    mockUpstream.setEndpointOverride('launches', (query, _req, res) => {
+      const result = build(query);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           valid_auth: true,
-          count: 1,
+          count: result.length,
           limit: 25,
-          total: 1,
+          total: result.length,
           last_page: 1,
-          result: [rideshare],
+          result,
         }),
       );
       return true;
     });
+  }
+
+  const baseLaunch = MOCK_LAUNCHES[MOCK_LAUNCHES.length - 1];
+
+  it('caps real upstream calls per request for embedded lists the complexity rule cannot see', async () => {
+    overrideLaunchList(() => [
+      {
+        ...baseLaunch,
+        missions: Array.from({ length: 80 }, (_, i) => ({
+          id: 50_000 + i,
+          name: `Payload ${i}`,
+          description: null,
+        })),
+      },
+    ]);
 
     const res = await request(app.getHttpServer())
       .post('/graphql')
@@ -773,15 +783,67 @@ describe('GraphQL API (e2e)', () => {
       })
       .expect(200);
 
-    const missionCalls = mockUpstream.requests.filter(
-      (r) => r.endpoint === 'missions',
-    );
-    expect(missionCalls.length).toBe(50);
+    // Budget is 60 real calls: 1 for the launches list + 59 mission hydrations.
+    expect(mockUpstream.requests).toHaveLength(60);
     expect(res.body.data.launches.items[0].missions).toHaveLength(80);
-    expect(res.body.errors).toHaveLength(30);
+    expect(res.body.errors).toHaveLength(21);
     expect(res.body.errors[0].extensions).toEqual({
-      code: 'NESTED_LOOKUP_LIMIT_EXCEEDED',
+      code: 'UPSTREAM_CALL_LIMIT_EXCEEDED',
       httpStatus: 400,
     });
+  });
+
+  it('counts nested collection fields (Tag.launches) against the upstream call budget', async () => {
+    overrideLaunchList((query) =>
+      query.tag_id
+        ? []
+        : Array.from({ length: 25 }, (_, i) => ({
+            ...baseLaunch,
+            id: 70_000 + i,
+            slug: `launch-${i}`,
+            tags: [0, 1, 2, 3, 4, 5, 6, 7].map((t) => ({ id: 1_000 + i * 8 + t, text: `T${i}-${t}` })),
+          })),
+    );
+
+    const res = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: '{ launches(filter: { limit: 9 }) { items { tags { launches(filter: { limit: 1 }) { items { id } } } } } }',
+      })
+      .expect(200);
+
+    // 9 launches x 8 tags = 72 distinct Tag.launches lists would need 73 calls; the budget stops at 60.
+    expect(mockUpstream.requests).toHaveLength(60);
+    expect(
+      res.body.errors.every(
+        (e: { extensions: { code: string } }) =>
+          e.extensions.code === 'UPSTREAM_CALL_LIMIT_EXCEEDED',
+      ),
+    ).toBe(true);
+  });
+
+  it('makes identical upstream calls once per request', async () => {
+    overrideLaunchList((query) =>
+      query.provider_id
+        ? []
+        : Array.from({ length: 25 }, (_, i) => ({
+            ...baseLaunch,
+            id: 80_000 + i,
+            slug: `same-provider-${i}`,
+          })),
+    );
+
+    const res = await request(app.getHttpServer())
+      .post('/graphql')
+      .set('Authorization', `Bearer ${VALID_TEST_API_KEY}`)
+      .send({
+        query: '{ launches(filter: { limit: 25 }) { items { provider { launches(filter: { limit: 1 }) { items { id } } } } } }',
+      })
+      .expect(200);
+
+    expect(res.body.errors).toBeUndefined();
+    // 1 root list + 1 shared provider_id list instead of 25 identical calls.
+    expect(mockUpstream.requests).toHaveLength(2);
   });
 });
